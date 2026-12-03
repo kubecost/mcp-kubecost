@@ -852,23 +852,15 @@ jobs:
 
   # The v* tag is created by `gh release create` with GITHUB_TOKEN, and events
   # caused by GITHUB_TOKEN do not start new workflow runs. The `push: tags`
-  # triggers in sbom.yml and integrations-ci-cd-kicker.yaml therefore never fire
-  # for a pipeline release, so call both explicitly. Neither is in the needs of
+  # trigger in integrations-ci-cd-kicker.yaml therefore never fires for a
+  # pipeline release, so call it explicitly. It is not in the needs of
   # update-helm-index or publish-public-ecr: a failure here turns the run red
   # without changing what gets published.
   #
-  # The SBOM is a source (filesystem) scan, not an image scan, so it only needs
-  # the GitHub Release that build creates.
-  sbom:
-    needs: build
-    if: ${{ !inputs.dry-run }}
-    uses: ./.github/workflows/sbom.yml
-    permissions:
-      contents: write   # publish-sbom uploads to the release
-      actions: read     # sbom.yml declares it at workflow level
-    with:
-      release_version: ${{ needs.build.outputs.release_tag }}
-
+  # No SBOM job on this line: releases are immutable once published, so
+  # sbom.yml's publish-sbom step cannot attach assets after build creates the
+  # release (HTTP 422 "Cannot upload assets to an immutable release").
+  #
   # Tell integration-ci-cd once the versioned image is in ICR.
   notify-integration-ci-cd:
     needs: [build, check-release-ref, publish-image]
