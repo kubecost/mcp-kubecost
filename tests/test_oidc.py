@@ -151,6 +151,7 @@ def _dcr_proxy(
     # present the SEP-990 jwt-bearer (ID-JAG) grant. We do not configure identity
     # assertion, so None is the production value.
     proxy._identity_assertion = None
+    proxy._client_registration_ttl_seconds = None  # FastMCP 4.2: no TTL is the production default
     proxy._storage_dir = Path("/tmp/mcp-kubecost-test-oauth")  # named in DecryptionError logs
     proxy._client_store = PydanticAdapter[ProxyDCRClient](
         key_value=MemoryStore(),
