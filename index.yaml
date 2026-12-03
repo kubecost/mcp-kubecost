@@ -59,6 +59,25 @@ entries:
     - https://github.com/kubecost/mcp-kubecost/releases/download/v0.18.0/mcp-kubecost-0.18.0.tgz
     version: 0.18.0
   - apiVersion: v2
+    appVersion: v0.17.5
+    created: "2026-12-03T21:44:37.938200347Z"
+    description: FinOps MCP server for Kubecost analytics.
+    digest: 552cd3459766e8128962d0a0691f2f4c34da7f60502ecd472082c6a3572d6f02
+    home: https://github.com/kubecost/mcp-kubecost
+    icon: https://raw.githubusercontent.com/kubecost/.github/9602bea0c06773da66ba43cb9ce5e1eb2b797c32/kubecost_logo.png
+    keywords:
+    - kubecost
+    - finops
+    - mcp
+    kubeVersion: '>=1.27.0-0'
+    name: mcp-kubecost
+    sources:
+    - https://github.com/kubecost/mcp-kubecost
+    type: application
+    urls:
+    - https://github.com/kubecost/mcp-kubecost/releases/download/v0.17.5/mcp-kubecost-0.17.5.tgz
+    version: 0.17.5
+  - apiVersion: v2
     appVersion: v0.17.4
     created: "2026-12-03T21:34:06.175857826Z"
     description: FinOps MCP server for Kubecost analytics.
@@ -641,4 +660,4 @@ entries:
     urls:
     - https://github.com/kubecost/mcp-kubecost/releases/download/v0.5.1/mcp-kubecost-0.5.1.tgz
     version: 0.5.1
-generated: "2026-12-03T21:34:06.174456225Z"
+generated: "2026-12-03T21:44:37.936892153Z"
