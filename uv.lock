@@ -1003,7 +1003,7 @@ wheels = [
 
 [[package]]
 name = "mcp-kubecost"
-version = "0.17.4"
+version = "0.17.5"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
