@@ -1,0 +1,19 @@
+tests/test_oidc.py
+  s_559edc2ba254ca::t_9f797f8c5398f1 154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "223d49d070bd46aabe2c38a8b33c956e75ba09ae",
+  "prompts": {},
+  "sessions": {
+    "s_559edc2ba254ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a7c37ea5-f9df-4016-81de-8669ad95e1fd",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "jesse goodier <31039225+jessegoodier@users.noreply.github.com>"
+    }
+  }
+}
