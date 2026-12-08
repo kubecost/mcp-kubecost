@@ -1,0 +1,40 @@
+.env.example
+  h_cca6aa2712613d 32-35
+AGENTS.md
+  h_cca6aa2712613d 211,257-278
+CHANGELOG.md
+  h_cca6aa2712613d 17-18,86-87
+charts/mcp-kubecost/README.md
+  h_cca6aa2712613d 76-77
+charts/mcp-kubecost/values.yaml
+  h_cca6aa2712613d 395-396
+src/mcp_kubecost/config/settings.py
+  h_cca6aa2712613d 52,381-391,403
+src/mcp_kubecost/server.py
+  h_cca6aa2712613d 243
+src/mcp_kubecost/tools/_common.py
+  h_cca6aa2712613d 78-86
+src/mcp_kubecost/tools/kubecost_tools.py
+  h_cca6aa2712613d 31-32,1953-1980,2089,2286,2526,2816,2982,3095,3195,3296,3477,3589,3731-3737
+tests/test_auth.py
+  h_cca6aa2712613d 26
+tests/test_client.py
+  h_cca6aa2712613d 120
+tests/test_oidc.py
+  h_cca6aa2712613d 59
+tests/test_settings.py
+  h_cca6aa2712613d 143-146,148-150,152-157,159-164,166-168,171,173,175
+tests/test_view_id.py
+  h_cca6aa2712613d 3-7,23,91,93,125,174-242
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1ff575c7831eb58e1333c5fee19fbef942cb7dac",
+  "prompts": {},
+  "humans": {
+    "h_cca6aa2712613d": {
+      "author": "jesse goodier <31039225+jessegoodier@users.noreply.github.com>"
+    }
+  }
+}
