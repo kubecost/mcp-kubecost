@@ -208,7 +208,7 @@ FastMCP 3 defaulted Pydantic serialization to `by_alias=True`, so the aliases do
 
 All configuration flows through `get_settings()` in [`config/settings.py`](src/mcp_kubecost/config/settings.py) — `client.py` reads no environment variables directly. [`.env.example`](.env.example) is the complete, accurate template; copy it to `.env`.
 
-`KUBECOST_BASE_URL` is the only universally required variable. OIDC additionally requires `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `MCP_EXTERNAL_URL` (the public origin of this server, e.g. `https://kubecost.example.com`, with no path). The MCP endpoint (`/mcp`), the OAuth authorization-server prefix (`/oauth/mcp`), and the OAuth callback (`/oauth/mcp/callback`) are fixed and not configurable. The rest have defaults: `KUBECOST_API_BASE_PATH`, `KUBECOST_API_KEY`, `REQUIRE_CLIENT_API_KEY`, `KUBECOST_SSL_VERIFY`, `SSL_CA_BUNDLE`, `REQUEST_TIMEOUT_SECONDS`, `REQUEST_RETRY_COUNT`, `DEFAULT_WINDOW`, `DEFAULT_VIEW_ID`, `FASTMCP_LOG_LEVEL`, `FASTMCP_ENABLE_RICH_LOGGING` (forced off in HTTP mode), `FASTMCP_TELEMETRY_MODE`, `OTEL_*`, and `OIDC_STORAGE_PATH` (`/var/lib/mcp-kubecost/oauth`). Opaque OIDC access tokens are detected from the token response — there is no `OIDC_VERIFY_ID_TOKEN` setting. `MCP_SERVER_NAME` is read in `server.py` and is not in `.env.example`.
+`KUBECOST_BASE_URL` is the only universally required variable. OIDC additionally requires `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `MCP_EXTERNAL_URL` (the public origin of this server, e.g. `https://kubecost.example.com`, with no path). The MCP endpoint (`/mcp`), the OAuth authorization-server prefix (`/oauth/mcp`), and the OAuth callback (`/oauth/mcp/callback`) are fixed and not configurable. The rest have defaults: `KUBECOST_API_BASE_PATH`, `KUBECOST_API_KEY`, `REQUIRE_CLIENT_API_KEY`, `KUBECOST_SSL_VERIFY`, `SSL_CA_BUNDLE`, `REQUEST_TIMEOUT_SECONDS`, `REQUEST_RETRY_COUNT`, `DEFAULT_WINDOW`, `ENABLE_VIEW_ID_SUPPORT`, `FASTMCP_LOG_LEVEL`, `FASTMCP_ENABLE_RICH_LOGGING` (forced off in HTTP mode), `FASTMCP_TELEMETRY_MODE`, `OTEL_*`, and `OIDC_STORAGE_PATH` (`/var/lib/mcp-kubecost/oauth`). Opaque OIDC access tokens are detected from the token response — there is no `OIDC_VERIFY_ID_TOKEN` setting. `MCP_SERVER_NAME` is read in `server.py` and is not in `.env.example`.
 
 One variable is read outside `get_settings()`, in [`otel_entrypoint.py`](src/mcp_kubecost/otel_entrypoint.py), because it shapes the `fastmcp run` argv before the server process exists: `FASTMCP_TELEMETRY_MODE`. The entrypoint always launches `fastmcp run` with `--path /mcp` — the MCP endpoint route is fixed, not configurable via environment. The entrypoint calls `load_dotenv()` itself so `.env` still works. Running `fastmcp run config/fastmcp-http.json` directly bypasses the entrypoint and defaults to FastMCP's own `/mcp` path anyway.
 
@@ -254,11 +254,28 @@ Cloudability (CAC) is that case today: it reaches Kubecost through its own API p
 authenticates with an OpenToken, and **will never send `X-API-KEY`**. Do not "fix" a report
 of a missing API key there by threading a key through the tool layer; there is no key.
 
-Settings still apply to an embedding host, and two of them are read at **import time**.
-`DEFAULT_WINDOW` and `DEFAULT_VIEW_ID` become default argument values in the tool signatures,
-so `tools/_common.py` resolves them via `get_settings()` when it is first imported. A host must
-set them in the environment *before* importing `mcp_kubecost.tools`; setting them afterwards
-changes nothing, because `get_settings()` is cached.
+Settings still apply to an embedding host, and one of them is read at **import time**.
+`DEFAULT_WINDOW` becomes a default argument value in the tool signatures, so `tools/_common.py`
+resolves it via `get_settings()` when it is first imported. A host must set it in the
+environment *before* importing `mcp_kubecost.tools`; setting it afterwards changes nothing,
+because `get_settings()` is cached.
+
+### View IDs
+
+`register_kubecost_tools(mcp, enable_view_id_support=...)` is the only view switch. Pass `True`
+from a host behind a view-scoped API (Cloudability's proxy). The standalone `server.py` passes
+`ENABLE_VIEW_ID_SUPPORT`; nothing else reads the environment for views.
+
+- **On:** the ten tools in `VIEW_SCOPED_TOOLS` take an optional `view_id`, default `None`.
+  Omitted means no `viewId` is sent, so the API applies the caller's own default view. There is
+  no server-side default view — `DEFAULT_VIEW_ID` was removed because one pinned view for every
+  caller diverges from how the API scopes each user. Keep the description free of any specific
+  view: a host (Cloudability) forbids steering the model toward view `0`, and tests in both
+  repos check the text.
+- **Off (default):** a `ToolTransform` keyed on `VIEW_SCOPED_TOOLS` hides `view_id`. It is gone
+  from the schema, and a call that passes it is rejected, so `viewId` is never sent. The
+  transform is keyed by name so it never touches a host's own tools. A test pins
+  `VIEW_SCOPED_TOOLS` to the signatures; add new view-scoped tools there.
 
 This has one consequence for maintainers of this file's error mapping.
 `KubecostClientError.to_tool_error()` writes its **401, 403 and 404** remediation for a

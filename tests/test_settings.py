@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import subprocess
@@ -141,60 +140,39 @@ class TestRequestSettings:
         assert result.stdout.strip() == "30d"
 
 
-class TestDefaultViewIdSetting:
-    def test_unset_means_no_view_scope(self, monkeypatch):
-        monkeypatch.delenv("DEFAULT_VIEW_ID", raising=False)
-        assert _load_settings(monkeypatch).default_view_id is None
+class TestEnableViewIdSupportSetting:
+    def test_defaults_to_off(self, monkeypatch):
+        monkeypatch.delenv("ENABLE_VIEW_ID_SUPPORT", raising=False)
+        assert _load_settings(monkeypatch).enable_view_id_support is False
 
-    def test_blank_is_treated_as_unset(self, monkeypatch):
-        assert _load_settings(monkeypatch, DEFAULT_VIEW_ID="   ").default_view_id is None
+    @pytest.mark.parametrize("value", ["true", "1", "yes"])
+    def test_can_be_enabled(self, monkeypatch, value):
+        assert _load_settings(monkeypatch, ENABLE_VIEW_ID_SUPPORT=value).enable_view_id_support is True
 
-    @pytest.mark.parametrize("value", ["0", "7", "1234"])
-    def test_accepts_non_negative_integers(self, monkeypatch, value):
-        assert _load_settings(monkeypatch, DEFAULT_VIEW_ID=value).default_view_id == value
+    def test_removed_default_view_id_is_ignored_with_a_warning(self, monkeypatch, caplog):
+        monkeypatch.delenv("ENABLE_VIEW_ID_SUPPORT", raising=False)
+        with caplog.at_level(logging.WARNING, logger="mcp_kubecost.config.settings"):
+            settings = _load_settings(monkeypatch, DEFAULT_VIEW_ID="0")
+        assert settings.enable_view_id_support is False
+        assert "DEFAULT_VIEW_ID is no longer supported" in caplog.text
 
-    def test_surrounding_whitespace_is_stripped(self, monkeypatch):
-        assert _load_settings(monkeypatch, DEFAULT_VIEW_ID=" 12 ").default_view_id == "12"
+    @pytest.mark.parametrize(("value", "exposed"), [("true", True), ("false", False)])
+    def test_reaches_the_standalone_server(self, monkeypatch, value, exposed):
+        """`create_server` passes the setting to `register_kubecost_tools`."""
+        program = textwrap.dedent("""
+            import asyncio
+            from mcp_kubecost.server import create_server
 
-    @pytest.mark.parametrize("value", ["-1", "abc", "1.5", "0x0", "1,2"])
-    def test_rejects_non_integer_values(self, monkeypatch, value):
-        with pytest.raises(ConfigError, match="DEFAULT_VIEW_ID must be a non-negative integer"):
-            _load_settings(monkeypatch, DEFAULT_VIEW_ID=value)
-
-    def test_reaches_the_tool_schema_default(self, monkeypatch):
-        """`view_id` defaults are baked into the tool signatures at import time, so the
-        env var has to be visible to a fresh interpreter to land in the schema."""
+            tools = asyncio.run(create_server("t").list_tools())
+            print(any("view_id" in t.parameters["properties"] for t in tools))
+            """)
         environment = os.environ.copy()
         environment["KUBECOST_BASE_URL"] = "http://localhost:9090"
-        environment["DEFAULT_VIEW_ID"] = "9"
-        program = textwrap.dedent("""
-            import asyncio, json
-            from fastmcp import FastMCP
-            from mcp_kubecost.tools.kubecost_tools import register_kubecost_tools
-
-            mcp = FastMCP("t")
-            register_kubecost_tools(mcp)
-            tools = asyncio.run(mcp.list_tools())
-            print(
-                json.dumps(
-                    {
-                        tool.name: tool.parameters["properties"]["view_id"].get("default")
-                        for tool in tools
-                        if "view_id" in tool.parameters["properties"]
-                    }
-                )
-            )
-            """)
+        environment["ENABLE_VIEW_ID_SUPPORT"] = value
         result = subprocess.run(
-            [sys.executable, "-c", program],
-            check=True,
-            capture_output=True,
-            text=True,
-            env=environment,
+            [sys.executable, "-c", program], check=True, capture_output=True, text=True, env=environment
         )
-        defaults = json.loads(result.stdout)
-        assert defaults, "no tool exposed a view_id parameter"
-        assert set(defaults.values()) == {"9"}
+        assert result.stdout.strip().splitlines()[-1] == str(exposed)
 
 
 class TestRequestLimitSettings:
