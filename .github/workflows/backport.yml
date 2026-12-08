@@ -10,6 +10,11 @@ on:
 
 # pull_request_target runs with write access, so this job must never check out
 # or execute code from the PR head. It only checks out main.
+#
+# GitHub blocks pull_request_target on public repositories unless an Actions
+# policy allows it. The repository policy "Allow pull_request_target for
+# backport" allows it for this file only; renaming the file needs the policy
+# path updated too. See docs/development/release.md.
 permissions:
   contents: read
 
