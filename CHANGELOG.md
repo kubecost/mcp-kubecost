@@ -80,6 +80,7 @@ Package, Helm chart, and git tags currently use **0.17.1** (`v0.17.1`); 0.17.0 i
 
 ### Fixed
 
+- Container crash-loop on start (`File not found: /app/config/src/mcp_kubecost/server.py`) after the FastMCP 4.2 upgrade. FastMCP 4.2 resolves `source.path` relative to the config file rather than the working directory, so `config/fastmcp-http.json` now points at `../src/mcp_kubecost/server.py` and the minimum FastMCP version is 4.2.6. The image build now boots the container and checks `/health`, so a startup failure fails CI.
 - Container image now carries a populated CA trust store. The runtime rootfs installs `ca-certificates` with rpm scriptlets disabled, so `update-ca-trust extract` never ran and its generated bundles were absent, leaving `/etc/pki/tls/cert.pem` dangling and OpenSSL with zero trusted anchors. This surfaced only after the FastMCP 4 upgrade, because FastMCP 4 verifies TLS against the system trust store (via `truststore`) where FastMCP 3 used certifi's bundled PEM — OIDC discovery against a publicly trusted issuer failed with `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate` and the server crash-looped. Private CAs mounted into `/etc/pki/ca-trust/source/anchors` are honoured.
 - OIDC startup failures now explain the failure that actually occurred. A TLS verification failure points at the trust store and private-CA mounting, and a connection failure points at DNS and pod egress, instead of both claiming the issuer returned an HTML login page.
 
