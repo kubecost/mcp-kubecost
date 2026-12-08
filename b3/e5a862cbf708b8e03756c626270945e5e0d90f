@@ -1,0 +1,24 @@
+AGENTS.md
+  h_cca6aa2712613d 263-274
+CHANGELOG.md
+  h_cca6aa2712613d 18
+charts/mcp-kubecost/README.md
+  h_cca6aa2712613d 76-77
+charts/mcp-kubecost/values.yaml
+  h_cca6aa2712613d 395-396
+tests/test_settings.py
+  h_cca6aa2712613d 160,171
+tests/test_view_id.py
+  h_cca6aa2712613d 233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b3e5a862cbf708b8e03756c626270945e5e0d90f",
+  "prompts": {},
+  "humans": {
+    "h_cca6aa2712613d": {
+      "author": "jesse goodier <31039225+jessegoodier@users.noreply.github.com>"
+    }
+  }
+}
