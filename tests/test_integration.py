@@ -40,7 +40,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -118,22 +118,41 @@ class TestIntegrationGetKubecostWorkloadCosts:
 # This test is critical
 _NONEXISTENT_LABEL_AGGREGATE = "label:fake"
 
-# (window expression, days it should resolve to)
-_WINDOW_CASES = [("3d", 3), ("7d", 7)]
+# Window lengths, in days, to check.
+_WINDOW_CASES = [3, 7]
+
+
+def _complete_days_window(days: int) -> str:
+    """Return an RFC3339 range of *days* whole days ending at today's 00:00 UTC.
+
+    Relative expressions such as '3d' include the in-progress UTC day. Just after
+    midnight Kubecost has no daily bucket for that day yet, so the daily call
+    returns one row fewer than the accumulated call reports days. Ending the
+    window at the last completed midnight keeps both calls on the same days
+    whenever CI runs.
+    """
+    end = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=days)
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    return f"{start.strftime(fmt)},{end.strftime(fmt)}"
 
 
 @pytest.fixture(scope="module")
 def allocation_call(mcp_target):
     """Return a memoized caller for kubecost_get_workload_costs.
 
-    Each (window, accumulate) pair costs a subprocess round-trip, so results are
+    Each (days, accumulate) pair costs a subprocess round-trip, so results are
     cached for the module rather than re-fetched per assertion.
     """
-    cache: dict[tuple[str, bool], dict[str, Any]] = {}
+    cache: dict[tuple[int, bool], dict[str, Any]] = {}
+    # One window per length for the whole module, so a run that crosses UTC
+    # midnight still compares the two modes over the same range.
+    windows: dict[int, str] = {}
 
-    def _call(window: str, *, accumulate: bool) -> dict[str, Any]:
-        key = (window, accumulate)
+    def _call(days: int, *, accumulate: bool) -> dict[str, Any]:
+        key = (days, accumulate)
         if key not in cache:
+            window = windows.setdefault(days, _complete_days_window(days))
             response = _call_tool(
                 mcp_target,
                 "kubecost_get_workload_costs",
@@ -148,7 +167,7 @@ def allocation_call(mcp_target):
             )
             status = response.get("status")
             if status == "empty":
-                pytest.skip(f"No allocation data on this cluster for window {window}.")
+                pytest.skip(f"No allocation data on this cluster for {window}.")
             assert status == "ok", f"Expected ok for window={window} accumulate={accumulate}: {response.get('message')}"
             cache[key] = response
         return cache[key]
@@ -169,9 +188,9 @@ class TestIntegrationAllocationRowCounts:
     correct throughout, which makes it the trustworthy reference.
     """
 
-    @pytest.mark.parametrize(("window", "expected_days"), _WINDOW_CASES)
-    def test_accumulated_returns_exactly_one_row(self, allocation_call, window, expected_days):
-        response = allocation_call(window, accumulate=True)
+    @pytest.mark.parametrize("expected_days", _WINDOW_CASES)
+    def test_accumulated_returns_exactly_one_row(self, allocation_call, expected_days):
+        response = allocation_call(expected_days, accumulate=True)
         assert response["row_count"] == 1, (
             f"Expected 1 accumulated row for the nonexistent label {_NONEXISTENT_LABEL_AGGREGATE!r}; got "
             f"{response['row_count']}. A real 'fake' label on this cluster would produce more — change "
@@ -180,40 +199,40 @@ class TestIntegrationAllocationRowCounts:
         assert len(response["rows"]) == 1
         assert response["truncated"] is False
 
-    @pytest.mark.parametrize(("window", "expected_days"), _WINDOW_CASES)
-    def test_daily_returns_one_row_per_day_of_the_window(self, allocation_call, window, expected_days):
+    @pytest.mark.parametrize("expected_days", _WINDOW_CASES)
+    def test_daily_returns_one_row_per_day_of_the_window(self, allocation_call, expected_days):
         """The core invariant: N days of window produce N daily rows for a single key."""
-        days = allocation_call(window, accumulate=True)["resolved_window"]["days"]
-        response = allocation_call(window, accumulate=False)
+        days = allocation_call(expected_days, accumulate=True)["resolved_window"]["days"]
+        response = allocation_call(expected_days, accumulate=False)
         assert response["row_count"] == days, (
-            f"Expected one row per day for window={window}: the accumulated call resolved to {days} day(s) "
+            f"Expected one row per day for {expected_days}d: the accumulated call resolved to {days} day(s) "
             f"but the daily call returned {response['row_count']} row(s)."
         )
         assert len(response["rows"]) == response["row_count"]
         assert response["truncated"] is False
 
-    @pytest.mark.parametrize(("window", "expected_days"), _WINDOW_CASES)
-    def test_both_modes_resolve_the_same_window(self, allocation_call, window, expected_days):
+    @pytest.mark.parametrize("expected_days", _WINDOW_CASES)
+    def test_both_modes_resolve_the_same_window(self, allocation_call, expected_days):
         """Bucketing changes the row shape, never the range the server queried."""
-        accumulated = allocation_call(window, accumulate=True)["resolved_window"]
-        daily = allocation_call(window, accumulate=False)["resolved_window"]
+        accumulated = allocation_call(expected_days, accumulate=True)["resolved_window"]
+        daily = allocation_call(expected_days, accumulate=False)["resolved_window"]
         assert (daily["display_start"], daily["display_end"], daily["days"]) == (
             accumulated["display_start"],
             accumulated["display_end"],
             accumulated["days"],
         ), f"accumulate=false reported {daily['display']} but accumulate=true reported {accumulated['display']}"
 
-    @pytest.mark.parametrize(("window", "expected_days"), _WINDOW_CASES)
-    def test_resolved_window_matches_requested_days(self, allocation_call, window, expected_days):
-        days = allocation_call(window, accumulate=True)["resolved_window"]["days"]
+    @pytest.mark.parametrize("expected_days", _WINDOW_CASES)
+    def test_resolved_window_matches_requested_days(self, allocation_call, expected_days):
+        days = allocation_call(expected_days, accumulate=True)["resolved_window"]["days"]
         if days < expected_days:
-            pytest.skip(f"Cluster holds only {days} day(s) of history for window {window}.")
+            pytest.skip(f"Cluster holds only {days} day(s) of history for {expected_days}d.")
         assert days == expected_days
 
-    @pytest.mark.parametrize(("window", "expected_days"), _WINDOW_CASES)
-    def test_daily_rows_are_consecutive_single_days(self, allocation_call, window, expected_days):
-        accumulated = allocation_call(window, accumulate=True)["resolved_window"]
-        rows = allocation_call(window, accumulate=False)["rows"]
+    @pytest.mark.parametrize("expected_days", _WINDOW_CASES)
+    def test_daily_rows_are_consecutive_single_days(self, allocation_call, expected_days):
+        accumulated = allocation_call(expected_days, accumulate=True)["resolved_window"]
+        rows = allocation_call(expected_days, accumulate=False)["rows"]
 
         assert all(r["window_start"] == r["window_end"] for r in rows), (
             f"Every daily row should cover a single day: {[(r['window_start'], r['window_end']) for r in rows]}"
@@ -231,25 +250,25 @@ class TestIntegrationAllocationRowCounts:
         assert starts[0] == accumulated["display_start"]
         assert rows[-1]["window_end"] == accumulated["display_end"]
 
-    @pytest.mark.parametrize(("window", "expected_days"), _WINDOW_CASES)
-    def test_accumulated_row_spans_the_whole_window(self, allocation_call, window, expected_days):
+    @pytest.mark.parametrize("expected_days", _WINDOW_CASES)
+    def test_accumulated_row_spans_the_whole_window(self, allocation_call, expected_days):
         """The single accumulated row carries the full window, window_end included."""
-        response = allocation_call(window, accumulate=True)
+        response = allocation_call(expected_days, accumulate=True)
         resolved = response["resolved_window"]
         row = response["rows"][0]
         assert row["window_start"] == resolved["display_start"]
         assert row["window_end"] == resolved["display_end"]
 
-    @pytest.mark.parametrize(("window", "expected_days"), _WINDOW_CASES)
-    def test_totals_agree_across_accumulate_modes(self, allocation_call, window, expected_days):
+    @pytest.mark.parametrize("expected_days", _WINDOW_CASES)
+    def test_totals_agree_across_accumulate_modes(self, allocation_call, expected_days):
         """Splitting the window into daily buckets must not change the money."""
-        accumulated = allocation_call(window, accumulate=True)["total_cost"]
-        daily_response = allocation_call(window, accumulate=False)
+        accumulated = allocation_call(expected_days, accumulate=True)["total_cost"]
+        daily_response = allocation_call(expected_days, accumulate=False)
         daily = daily_response["total_cost"]
 
         assert daily == pytest.approx(sum(r["total_cost"] for r in daily_response["rows"]), abs=0.05)
-        # The two calls are seconds apart and the in-progress day keeps accruing,
-        # so compare within a tolerance rather than exactly.
+        # The window holds only completed days, but Kubecost can still revise
+        # recent data between the two calls, so compare within a tolerance.
         assert daily == pytest.approx(accumulated, rel=0.01)
 
 
