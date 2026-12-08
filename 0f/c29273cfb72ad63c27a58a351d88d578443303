@@ -1,0 +1,27 @@
+pyproject.toml
+  s_204d74742cc482::t_d70dc55f614151 10
+config/fastmcp-http.json
+  s_204d74742cc482::t_2656e59dac1d75 5
+CHANGELOG.md
+  s_204d74742cc482::t_62ba1b63dc786b 83
+.github/workflows/docker-build.yml
+  s_204d74742cc482::t_e14c5f78139d0a 111-136
+uv.lock
+  s_204d74742cc482::t_d3754064b3a054 997
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0fc29273cfb72ad63c27a58a351d88d578443303",
+  "prompts": {},
+  "sessions": {
+    "s_204d74742cc482": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fcdf8c2c-9fd6-4881-8d0e-7b84dda073cb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "jesse goodier <31039225+jessegoodier@users.noreply.github.com>"
+    }
+  }
+}
