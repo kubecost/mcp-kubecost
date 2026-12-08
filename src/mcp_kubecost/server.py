@@ -240,7 +240,7 @@ def create_server(server_name) -> FastMCP:
     )
 
     # Register all toolsets
-    register_kubecost_tools(mcp)
+    register_kubecost_tools(mcp, enable_view_id_support=settings.enable_view_id_support)
 
     # Register skills (MCP prompts — IDE-agnostic workflow guidance)
     register_all_skills(mcp)

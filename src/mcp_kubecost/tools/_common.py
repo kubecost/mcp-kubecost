@@ -38,7 +38,6 @@ logger = logging.getLogger(__name__)
 # Re-export so callers that need to catch McpToolError can import it from here
 # rather than depending on fastmcp.exceptions directly.
 __all__ = [
-    "DEFAULT_VIEW_ID",
     "DEFAULT_WINDOW",
     "MIN_QUANTILE_WINDOW",
     "BaseToolResponse",
@@ -76,23 +75,15 @@ def float_field(row: dict[str, Any], key: str) -> float:
 # Default query window used by all tools unless the caller overrides it.
 DEFAULT_WINDOW: str = get_settings().default_window
 
-# Default view scope for every tool that queries the API. Resolved eagerly, for the
-# same reason DEFAULT_WINDOW is: both are used as *default argument values* in tool
-# signatures, which Python evaluates once at function-definition time.
-#
-# ``None`` means no ``viewId`` query parameter is sent — the behavior Kubecost OSS
-# expects. A deployment that fronts a view-scoped API sets ``DEFAULT_VIEW_ID`` so the
-# schema the model sees carries that default.
-DEFAULT_VIEW_ID: str | None = get_settings().default_view_id
-
-# The trailing hint is conditional because it is only true of an unconfigured
-# deployment. Kubecost OSS wants no ``viewId`` at all, but a view-scoped API in
-# front of this server may *require* one — Cloudability's proxy answers 403 "View-based
-# filtering is not yet implemented for this endpoint" when the parameter is missing.
-# Telling the model to leave it unset there would walk it straight into that error.
-_VIEW_ID_DESCRIPTION = 'View ID restricting which resources the query can see. Use "0" for unrestricted access.'
-if DEFAULT_VIEW_ID is None:
-    _VIEW_ID_DESCRIPTION += " Leave unset on a Kubecost installation that does not use views."
+# The ``view_id`` parameter the view-scoped tools take when a deployment enables view
+# support (``register_kubecost_tools(enable_view_id_support=True)``). Omitting it sends
+# no ``viewId``, so a view-scoped API applies the caller's own default view; there is
+# deliberately no server-side default. The text never offers a specific view: an
+# unscoped view is a choice for the user, not something the model should reach for.
+_VIEW_ID_DESCRIPTION = (
+    "View ID scoping the query to the resources that view can see. "
+    "Optional: omit it to use the user's default view. Pass a view only when the user names one."
+)
 
 OptionalViewId = Annotated[
     str | None,

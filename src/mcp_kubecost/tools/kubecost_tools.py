@@ -28,6 +28,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastmcp import FastMCP
+from fastmcp.server.transforms import ToolTransform
+from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -49,7 +51,6 @@ from mcp_kubecost.domain.kubecost.sizing_guidance import (
 )
 from mcp_kubecost.errors import ErrorCode
 from mcp_kubecost.tools._common import (
-    DEFAULT_VIEW_ID,
     DEFAULT_WINDOW,
     MIN_QUANTILE_WINDOW,
     BaseToolResponse,
@@ -1949,8 +1950,34 @@ class CostComparisonResponse(BaseToolResponse):
 # ---------------------------------------------------------------------------
 
 
-def register_kubecost_tools(mcp: FastMCP) -> None:
-    """Register Kubecost allocation and savings tools, resources, and prompts."""
+# Every tool that takes ``view_id``: all of them except ``kubecost_list_windows``, which
+# computes windows locally and never calls the API. A test pins this against the
+# registered signatures so a new view-scoped tool cannot be left out.
+VIEW_SCOPED_TOOLS: tuple[str, ...] = (
+    "kubecost_get_workload_costs",
+    "kubecost_get_cost_comparison",
+    "kubecost_get_container_sizing",
+    "kubecost_get_abandoned_workloads",
+    "kubecost_get_savings_overview",
+    "kubecost_get_pv_sizing",
+    "kubecost_get_local_disk_savings",
+    "kubecost_get_cluster_rightsizing",
+    "kubecost_get_unclaimed_volumes",
+    "kubecost_get_quota_sizing",
+)
+
+
+def register_kubecost_tools(mcp: FastMCP, *, enable_view_id_support: bool = False) -> None:
+    """Register Kubecost allocation and savings tools, resources, and prompts.
+
+    ``enable_view_id_support`` is for a deployment behind a view-scoped API, such as a
+    host that embeds this package and reaches Kubecost through the Cloudability proxy.
+    When true, the tools in :data:`VIEW_SCOPED_TOOLS` take an optional ``view_id``,
+    forwarded upstream as ``viewId``; omitting it sends no ``viewId`` so the API applies
+    the caller's own default view. When false (the default, and right for a Kubecost
+    installation without views), ``view_id`` is hidden from every tool schema and a
+    call that passes one anyway is rejected, so no ``viewId`` is ever sent.
+    """
 
     # ── Tools ─────────────────────────────────────────────────────────────────
 
@@ -2059,7 +2086,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
                 ge=0.0,
             ),
         ] = 1.0,
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> KubecostAllocationResponse:
         """Return Kubernetes cost allocation from Kubecost grouped by chosen dimensions.
 
@@ -2256,7 +2283,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
                 le=10000,
             ),
         ] = 20,
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> CostComparisonResponse:
         """Compare Kubernetes cost allocation between two time windows to find cost changes and spikes.
 
@@ -2496,7 +2523,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
                 ),
             ),
         ] = "containerName",
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> ContainerSavingsResponse:
         """Return Kubernetes container request-sizing candidates and request opportunity.
 
@@ -2786,7 +2813,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
                 ge=0,
             ),
         ] = 0,
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> AbandonedWorkloadsResponse:
         """Return pods with abnormally low network traffic — possible abandoned workloads.
 
@@ -2952,7 +2979,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
         annotations=_read_only("Get Savings Overview"),
     )
     async def kubecost_get_savings_overview(
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> SavingsOverviewResponse:
         """Return a ranked summary of all Kubecost savings categories.
 
@@ -3065,7 +3092,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
             float,
             Field(description="Minimum monthly savings (USD) to include a recommendation. Default $1.00.", ge=0.0),
         ] = 1.0,
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> PVSizingResponse:
         """Return PersistentVolumeClaim right-sizing recommendations ranked by monthly savings.
 
@@ -3165,7 +3192,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
             float,
             Field(description="Minimum monthly savings (USD) to include a disk. Default $1.00.", ge=0.0),
         ] = 1.0,
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> LocalDiskSavingsResponse:
         """Return underutilized node-local disk savings recommendations.
 
@@ -3266,7 +3293,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
                 )
             ),
         ] = "production",
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> ClusterRightsizingResponse:
         """Return node group scale-in/scale-out/instance-type recommendations for a cluster.
 
@@ -3447,7 +3474,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
             float,
             Field(description="Minimum monthly cost (USD) to include a volume. Default $1.00.", ge=0.0),
         ] = 1.0,
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> UnclaimedVolumesResponse:
         """Return PersistentVolumes that are provisioned but not bound to any PVC.
 
@@ -3559,7 +3586,7 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
             int,
             Field(description="Pagination offset (0-based). Default 0.", ge=0),
         ] = 0,
-        view_id: OptionalViewId = DEFAULT_VIEW_ID,
+        view_id: OptionalViewId = None,
     ) -> ResourceQuotaResponse:
         """Return namespace-level ResourceQuota sizing recommendations.
 
@@ -3700,6 +3727,13 @@ def register_kubecost_tools(mcp: FastMCP) -> None:
             next_offset=next_offset,
             resolved_window=resolved_window,
         )
+
+    if not enable_view_id_support:
+        # A transform rather than a second set of signatures: the hidden argument is
+        # removed from the advertised schema and always receives its ``None`` default.
+        # Scoped to this package's tool names, so it leaves a host's own tools alone.
+        hide_view_id = ToolTransformConfig(arguments={"view_id": ArgTransformConfig(hide=True)})
+        mcp.add_transform(ToolTransform(dict.fromkeys(VIEW_SCOPED_TOOLS, hide_view_id)))
 
     # ── Resources (Rule #17) ───────────────────────────────────────────────────
 

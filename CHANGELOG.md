@@ -14,8 +14,8 @@ Package, Helm chart, and git tags currently use **0.17.1** (`v0.17.1`); 0.17.0 i
 - Kubecost filter expressions for workload costs and cost comparison, with a consistent `applied_filter` echo across allocation and container sizing responses
 - Custom CA support via `global.updateCaTrust` in the Helm chart, mirroring the Kubecost umbrella chart's keys — an umbrella install that already sets it covers this pod with no MCP-specific value. An init container merges the certificates from a Secret (`caCertsSecret`) or ConfigMap (`caCertsConfig`) with the image's public roots and writes the result to the trust store both outbound clients verify against, so a privately signed OIDC issuer, egress proxy, or Kubecost endpoint is trusted *in addition to* the public roots. Unlike the parent chart, the init container runs as the pod's non-root UID, so `global.updateCaTrust.securityContext` is ignored and the OpenShift restricted-v2 path keeps working.
 - `client.set_http_backend()` / `client.reset_http_backend()` let a host application that embeds this package as a library route every Kubecost call through its own transport, with its own base URL, credentials, and tracing.
-- `view_id` parameter on the 10 tools that query Kubecost (every tool except `kubecost_list_windows`), sent upstream as `viewId`. Its default comes from the new `DEFAULT_VIEW_ID` setting; unset sends no `viewId`, which is what Kubecost OSS expects. The parameter description tells the model to leave it unset only when no default view is configured, since a view-scoped API may reject requests without one.
-- `extraEnv` in the Helm chart for settings with no dedicated chart value (for example `DEFAULT_VIEW_ID`). Entries are standard Kubernetes `EnvVar` objects, so `valueFrom` works, and they take precedence over the chart's ConfigMap.
+- Optional `view_id` parameter on the 10 tools that query Kubecost (every tool except `kubecost_list_windows`), sent upstream as `viewId`, for deployments behind a view-scoped API. It is off by default: enable it with `register_kubecost_tools(mcp, enable_view_id_support=True)` when embedding, or `ENABLE_VIEW_ID_SUPPORT=true` standalone. When off, `view_id` is absent from every tool schema and never sent. When on, an omitted `view_id` sends no `viewId`, so the API applies the caller's own default view; there is no server-side default view.
+- `extraEnv` in the Helm chart for settings with no dedicated chart value (for example `ENABLE_VIEW_ID_SUPPORT`). Entries are standard Kubernetes `EnvVar` objects, so `valueFrom` works, and they take precedence over the chart's ConfigMap.
 
 ### Changed
 
@@ -83,7 +83,8 @@ Package, Helm chart, and git tags currently use **0.17.1** (`v0.17.1`); 0.17.0 i
 
 ### Removed
 
-- The `USE_CAC_VIEWS` setting and the chart's `config.useCacViews` value. It could only inject an invisible `viewId=0` on every request, with no way to choose another view; use the `view_id` parameter or `DEFAULT_VIEW_ID` instead. The chart schema still accepts `config.useCacViews` and ignores it, so existing values files keep upgrading.
+- The `USE_CAC_VIEWS` setting and the chart's `config.useCacViews` value. It could only inject an invisible `viewId=0` on every request, with no way to choose another view; use `ENABLE_VIEW_ID_SUPPORT` and the `view_id` parameter instead. The chart schema still accepts `config.useCacViews` and ignores it, so existing values files keep upgrading.
+- The `DEFAULT_VIEW_ID` setting, shipped in the pre-GA v0.18.0–v0.18.2 tags. It pinned one view for every caller and was read at import time; an omitted `view_id` now always means the caller's own default view. A deployment that still sets it starts normally and logs a warning that it is ignored. Set `ENABLE_VIEW_ID_SUPPORT=true` to keep exposing `view_id`.
 
 ## [0.17.1] - 2026-09-17
 

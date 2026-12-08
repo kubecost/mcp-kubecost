@@ -49,7 +49,7 @@ class Settings:
     request_timeout_seconds: float
     retry_count: int
     default_window: str
-    default_view_id: str | None
+    enable_view_id_support: bool
     log_level: str
     rate_limit_requests_per_second: float
     rate_limit_burst_capacity: int
@@ -378,13 +378,17 @@ def get_settings() -> Settings:
     if max_concurrent_tool_calls <= 0:
         raise ConfigError("MCP_MAX_CONCURRENT_TOOL_CALLS must be greater than 0")
 
-    # Default view scope sent as ``viewId`` by every tool that queries the API.
-    # Unset means no ``viewId`` is sent, which is what Kubecost OSS expects.
-    # Validated here rather than at the tool boundary so a typo fails at startup
-    # instead of on the first tool call.
-    default_view_id = os.getenv("DEFAULT_VIEW_ID", "").strip() or None
-    if default_view_id is not None and not default_view_id.isdigit():
-        raise ConfigError('DEFAULT_VIEW_ID must be a non-negative integer, e.g. "0"')
+    # Whether the view-scoped tools expose ``view_id`` (see register_kubecost_tools). Only
+    # for a view-scoped API in front of Kubecost; plain Kubecost has no views.
+    enable_view_id_support = _get_bool_env("ENABLE_VIEW_ID_SUPPORT", False)
+    # DEFAULT_VIEW_ID pinned one view for every caller. Removed so an omitted view_id
+    # means the caller's own default view, as on the API itself. Warn rather than fail
+    # so a deployment that still sets it keeps starting.
+    if os.getenv("DEFAULT_VIEW_ID", "").strip():
+        logger.warning(
+            "DEFAULT_VIEW_ID is no longer supported and is ignored. Set ENABLE_VIEW_ID_SUPPORT=true "
+            "to expose view_id; an omitted view_id uses the caller's default view."
+        )
 
     return Settings(
         kubecost_base_url=kubecost_base_url,
@@ -396,7 +400,7 @@ def get_settings() -> Settings:
         tool_call_timeout_seconds=tool_call_timeout_seconds,
         retry_count=retry_count,
         default_window=os.getenv("DEFAULT_WINDOW", "15d").strip(),
-        default_view_id=default_view_id,
+        enable_view_id_support=enable_view_id_support,
         log_level=os.getenv("FASTMCP_LOG_LEVEL", "INFO").upper(),
         rate_limit_requests_per_second=rate_limit_requests_per_second,
         rate_limit_burst_capacity=rate_limit_burst_capacity,
