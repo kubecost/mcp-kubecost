@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#     "packaging>=26.3",
+#     "packaging>=26.4",
 #     "questionary>=2.1.1",
 #     "rich>=15.0.0",
 # ]
