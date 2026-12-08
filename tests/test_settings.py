@@ -157,7 +157,7 @@ class TestEnableViewIdSupportSetting:
         assert "DEFAULT_VIEW_ID is no longer supported" in caplog.text
 
     @pytest.mark.parametrize(("value", "exposed"), [("true", True), ("false", False)])
-    def test_reaches_the_standalone_server(self, monkeypatch, value, exposed):
+    def test_reaches_the_standalone_server(self, value, exposed):
         """`create_server` passes the setting to `register_kubecost_tools`."""
         program = textwrap.dedent("""
             import asyncio
@@ -168,6 +168,7 @@ class TestEnableViewIdSupportSetting:
             """)
         environment = os.environ.copy()
         environment["KUBECOST_BASE_URL"] = "http://localhost:9090"
+        environment["AUTH_MODE"] = "none"
         environment["ENABLE_VIEW_ID_SUPPORT"] = value
         result = subprocess.run(
             [sys.executable, "-c", program], check=True, capture_output=True, text=True, env=environment

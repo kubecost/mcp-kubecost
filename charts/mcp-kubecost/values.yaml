@@ -392,8 +392,8 @@ config:
 # rejected by server-side apply. Use it for settings the chart has no dedicated value for, e.g.:
 #
 #   extraEnv:
-#     - name: DEFAULT_WINDOW
-#       value: "7d"
+#     - name: ENABLE_VIEW_ID_SUPPORT
+#       value: "true"
 #     - name: SOME_TOKEN
 #       valueFrom:
 #         secretKeyRef:

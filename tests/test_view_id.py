@@ -230,7 +230,7 @@ class TestViewIdSupportDisabled:
         assert recorder.params == []
 
     @pytest.mark.asyncio
-    async def test_leaves_a_host_tool_named_view_id_alone(self):
+    async def test_leaves_a_host_tool_with_view_id_alone(self):
         """The transform is keyed on this package's tool names, not on the argument."""
         app = _app(enable_view_id_support=False)
 

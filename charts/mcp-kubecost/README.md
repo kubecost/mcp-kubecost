@@ -73,8 +73,8 @@ secrets): duplicate `env` names are rejected by server-side apply.
 
 ```yaml
 extraEnv:
-  - name: DEFAULT_WINDOW # no dedicated chart value; see .env.example for the full list
-    value: "7d"
+  - name: ENABLE_VIEW_ID_SUPPORT # no dedicated chart value; see .env.example for the full list
+    value: "true"
   - name: SOME_TOKEN
     valueFrom:
       secretKeyRef:

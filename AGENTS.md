@@ -260,6 +260,18 @@ resolves it via `get_settings()` when it is first imported. A host must set it i
 environment *before* importing `mcp_kubecost.tools`; setting it afterwards changes nothing,
 because `get_settings()` is cached.
 
+This has one consequence for maintainers of this file's error mapping.
+`KubecostClientError.to_tool_error()` writes its **401, 403 and 404** remediation for a
+standalone install — verify `X-API-KEY`, set `KUBECOST_API_KEY`, read
+[docs/auth](docs/auth/README.md), and `redacted_url`'s `https://YOUR_KUBECOST_URL...`
+placeholder. Correct standalone; actively misleading when embedded, where an expired host
+credential lands on the 401 branch and the advice cannot fix anything. An embedding host is
+therefore expected to subclass `KubecostClientError` and override those three statuses;
+Cloudability does exactly that. Keep 402, 429 and 5xx generic to Kubecost — they describe
+the product and the upstream's health rather than any host's configuration, so hosts
+inherit them unchanged. If you add a new status branch, decide which of those two groups it
+belongs to and say so in a comment.
+
 ### View IDs
 
 `register_kubecost_tools(mcp, enable_view_id_support=...)` is the only view switch. Pass `True`
@@ -276,18 +288,6 @@ from a host behind a view-scoped API (Cloudability's proxy). The standalone `ser
   from the schema, and a call that passes it is rejected, so `viewId` is never sent. The
   transform is keyed by name so it never touches a host's own tools. A test pins
   `VIEW_SCOPED_TOOLS` to the signatures; add new view-scoped tools there.
-
-This has one consequence for maintainers of this file's error mapping.
-`KubecostClientError.to_tool_error()` writes its **401, 403 and 404** remediation for a
-standalone install — verify `X-API-KEY`, set `KUBECOST_API_KEY`, read
-[docs/auth](docs/auth/README.md), and `redacted_url`'s `https://YOUR_KUBECOST_URL...`
-placeholder. Correct standalone; actively misleading when embedded, where an expired host
-credential lands on the 401 branch and the advice cannot fix anything. An embedding host is
-therefore expected to subclass `KubecostClientError` and override those three statuses;
-Cloudability does exactly that. Keep 402, 429 and 5xx generic to Kubecost — they describe
-the product and the upstream's health rather than any host's configuration, so hosts
-inherit them unchanged. If you add a new status branch, decide which of those two groups it
-belongs to and say so in a comment.
 
 ## OAuth Page Branding
 
