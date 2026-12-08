@@ -1,0 +1,18 @@
+CHANGELOG.md
+  h_cca6aa2712613d 22-23
+src/mcp_kubecost/tools/_common.py
+  h_cca6aa2712613d 88-94,96-98
+tests/test_settings.py
+  h_cca6aa2712613d 199-245
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "372a979b9e32e717041d0c46d01b6c7abb6bb4f7",
+  "prompts": {},
+  "humans": {
+    "h_cca6aa2712613d": {
+      "author": "jesse goodier <31039225+jessegoodier@users.noreply.github.com>"
+    }
+  }
+}
