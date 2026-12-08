@@ -196,6 +196,53 @@ class TestDefaultViewIdSetting:
         assert defaults, "no tool exposed a view_id parameter"
         assert set(defaults.values()) == {"9"}
 
+    @pytest.mark.parametrize(
+        ("value", "present", "absent"),
+        [
+            (None, "leave it unset unless the user names a view", '"0"'),
+            ("9", 'Use "0" for unrestricted access.', "leave it unset"),
+        ],
+        ids=["unset", "set"],
+    )
+    def test_view_zero_is_only_mentioned_with_a_default_view(self, value, present, absent):
+        """Without a configured view, nothing may steer the model toward view "0"."""
+        environment = os.environ.copy()
+        environment["KUBECOST_BASE_URL"] = "http://localhost:9090"
+        environment.pop("DEFAULT_VIEW_ID", None)
+        if value is not None:
+            environment["DEFAULT_VIEW_ID"] = value
+        program = textwrap.dedent("""
+            import asyncio, json
+            from fastmcp import FastMCP
+            from mcp_kubecost.tools.kubecost_tools import register_kubecost_tools
+
+            mcp = FastMCP("t")
+            register_kubecost_tools(mcp)
+            tools = asyncio.run(mcp.list_tools())
+            print(
+                json.dumps(
+                    sorted(
+                        {
+                            tool.parameters["properties"]["view_id"]["description"]
+                            for tool in tools
+                            if "view_id" in tool.parameters["properties"]
+                        }
+                    )
+                )
+            )
+            """)
+        result = subprocess.run(
+            [sys.executable, "-c", program],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+        descriptions = json.loads(result.stdout)
+        assert len(descriptions) == 1, descriptions
+        assert present in descriptions[0]
+        assert absent not in descriptions[0]
+
 
 class TestRequestLimitSettings:
     def test_defaults(self, monkeypatch):

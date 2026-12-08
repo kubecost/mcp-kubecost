@@ -85,14 +85,17 @@ DEFAULT_WINDOW: str = get_settings().default_window
 # schema the model sees carries that default.
 DEFAULT_VIEW_ID: str | None = get_settings().default_view_id
 
-# The trailing hint is conditional because it is only true of an unconfigured
-# deployment. Kubecost OSS wants no ``viewId`` at all, but a view-scoped API in
-# front of this server may *require* one — Cloudability's proxy answers 403 "View-based
-# filtering is not yet implemented for this endpoint" when the parameter is missing.
-# Telling the model to leave it unset there would walk it straight into that error.
-_VIEW_ID_DESCRIPTION = 'View ID restricting which resources the query can see. Use "0" for unrestricted access.'
+# The hint depends on the deployment. Kubecost OSS wants no ``viewId`` at all, and a
+# host that leaves views to the caller's default (e.g. one embedding this package)
+# must not steer the model toward a view either. Only a deployment that sets
+# ``DEFAULT_VIEW_ID`` fronts a view-scoped API, where "0" is the unrestricted view;
+# Cloudability's proxy, for one, has answered 403 "View-based filtering is not yet
+# implemented for this endpoint" without a ``viewId``.
+_VIEW_ID_DESCRIPTION = "View ID restricting which resources the query can see."
 if DEFAULT_VIEW_ID is None:
-    _VIEW_ID_DESCRIPTION += " Leave unset on a Kubecost installation that does not use views."
+    _VIEW_ID_DESCRIPTION += " Optional: leave it unset unless the user names a view."
+else:
+    _VIEW_ID_DESCRIPTION += ' Use "0" for unrestricted access.'
 
 OptionalViewId = Annotated[
     str | None,

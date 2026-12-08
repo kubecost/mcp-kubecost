@@ -19,6 +19,8 @@ Package, Helm chart, and git tags currently use **0.17.1** (`v0.17.1`); 0.17.0 i
 
 ### Changed
 
+- The `view_id` parameter description only mentions view `"0"` when `DEFAULT_VIEW_ID` is set. Unset, it says to leave the parameter unset unless the user names a view, so neither Kubecost OSS nor a host that relies on the caller's default view steers the model toward the unrestricted view.
+
 - **BREAKING (contract 11.0 → 12.0): all tool and prompt names are now prefixed `kubecost_<verb>_<noun>`.** The surface was using three patterns (`kubecost_list_windows`, `get_kubecost_*`, and bare `get_*`); everything is now consistently self-namespaced so library-embedding hosts (which receive no `Namespace` mount) can assemble a flat tool list without collisions. No response field renames — the snake_case 11.0 wire contract is unchanged.
 
   Full tool rename mapping:
