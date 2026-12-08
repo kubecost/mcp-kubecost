@@ -1,0 +1,19 @@
+config/fastmcp-http.json
+  s_71506fefcfd186::t_2856d54129a2cd 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f34f10763cf5fcc04c51133d7af6bb5e429af7fa",
+  "prompts": {},
+  "sessions": {
+    "s_71506fefcfd186": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1c834f42-b6d0-46c5-af48-e52f2800f2c3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "jesse goodier <31039225+jessegoodier@users.noreply.github.com>"
+    }
+  }
+}
