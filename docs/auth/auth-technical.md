@@ -45,6 +45,42 @@ Do not register MCP-client callbacks such as loopback, Claude, or ChatGPT URLs a
 
 FastMCP stores registrations, grants, and tokens through an encrypted FileTreeStore. Keep `OIDC_JWT_SIGNING_KEY` and `OIDC_STORAGE_ENCRYPTION_KEY` stable in production. The Helm chart automatically creates a single-writer PVC in OIDC mode unless persistence is explicitly disabled.
 
+#### Microsoft Entra ID
+
+When `OIDC_ISSUER_URL` uses a Microsoft Entra ID authority (`login.microsoftonline.com`, `login.microsoftonline.us`, or `login.partner.microsoftonline.cn`), the server automatically switches from FastMCP's generic `OIDCProxy` to FastMCP's `AzureProvider`. No extra provider flag is needed.
+
+This handles Entra v2.0 protocol requirements automatically:
+- Drops the MCP client's RFC 8707 `resource` parameter on upstream authorize requests (avoiding `AADSTS9010010`).
+- Prefixes custom API scopes with the app's Application ID URI on upstream authorize, token exchange, and refresh requests, while validating tokens against the short-form `scp` claim that Entra emits.
+- Validates `aud` against both `<client-id>` and the Application ID URI (default `api://<client-id>`).
+
+**App registration setup:**
+1. Register an application in Microsoft Entra ID (single-tenant or multi-tenant).
+2. Under **Authentication**, add a **Web** redirect URI set to `https://kubecost.example.com/oauth/mcp/callback` (only this callback — never MCP client loopback/redirect URLs).
+3. Under **Expose an API**, set the Application ID URI (default `api://<client-id>`, or a custom URI) and expose at least one custom scope (for example, `mcp-access`).
+4. In the App **Manifest**, set `"requestedAccessTokenVersion": 2`.
+5. Under **Certificates & secrets**, create a client secret.
+
+**Helm configuration:**
+
+```bash
+helm upgrade --install mcp-kubecost ./charts/mcp-kubecost \
+  --namespace mcp-kubecost --create-namespace \
+  --set config.kubecostApiBaseUrl=https://kubecost.example.com \
+  --set config.kubecostApiPort=443 \
+  --set config.authMode=oidc \
+  --set config.oidc.issuerUrl=https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration \
+  --set config.oidc.requiredScopes="mcp-access" \
+  --set config.externalUrl=https://kubecost.example.com \
+  --set config.oidc.existingSecret=mcp-oidc
+```
+
+Notes for Entra ID:
+- `OIDC_REQUIRED_SCOPES` **must** include at least one custom API scope. Both short form (`mcp-access`) and full form (`api://<client-id>/mcp-access`, optionally alongside `openid,profile,offline_access`) are accepted; standard OIDC scopes alone are rejected at startup because Entra access tokens do not carry them in `scp`.
+- If you use a custom Application ID URI other than `api://<client-id>`, pass the full scope form (for example `api://kubecost-mcp/mcp-access`) or set `OIDC_AUDIENCE` to that URI.
+- `OIDC_AUDIENCE` is optional for Entra and does not need to be set when using the default `api://<client-id>`.
+- `AzureProvider` constructs Entra's authorization, token, and JWKS endpoints directly from `OIDC_ISSUER_URL` (no startup discovery fetch) and sends `prompt=select_account` by default so users with multiple Microsoft sessions can choose an account.
+
 ### Client registration — priority order and mechanisms
 
 MCP clients use one of three registration paths, tried in priority order:
