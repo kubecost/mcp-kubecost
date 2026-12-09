@@ -1,0 +1,20 @@
+docs/auth/README.md
+  h_cca6aa2712613d 47
+docs/auth/auth-technical.md
+  h_cca6aa2712613d 47-82
+src/mcp_kubecost/config/oidc.py
+  h_cca6aa2712613d 3-4,25,29,32,59-70,75-155,181-182,184-188,382-400,432-440,486-491,500,524,526,528,554-589
+tests/test_oidc.py
+  h_cca6aa2712613d 12,21-22,34,47-49,907-1170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a3e8f352f270b02c566ba0afed9ac49ad9e0f66c",
+  "prompts": {},
+  "humans": {
+    "h_cca6aa2712613d": {
+      "author": "jesse goodier <31039225+jessegoodier@users.noreply.github.com>"
+    }
+  }
+}
