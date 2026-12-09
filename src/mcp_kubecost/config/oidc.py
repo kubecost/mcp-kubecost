@@ -558,7 +558,10 @@ def create_oidc_provider(settings: Settings | None = None) -> OAuthProxy | None:
                 audience=settings.oidc_audience,
             )
             effective_identifier_uri = identifier_uri or f"api://{settings.oidc_client_id}"
-            if settings.oidc_audience and settings.oidc_audience not in (
+            # _parse_entra_scopes strips a trailing slash before adopting a URI audience as
+            # identifier_uri, so compare the same normalized form here.
+            normalized_audience = settings.oidc_audience.rstrip("/") if settings.oidc_audience else None
+            if normalized_audience and normalized_audience not in (
                 settings.oidc_client_id,
                 effective_identifier_uri,
             ):

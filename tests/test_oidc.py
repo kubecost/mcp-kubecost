@@ -1129,6 +1129,18 @@ class TestKubecostEntraProvider:
             _real_entra_proxy(tmp_path / "other", oidc_audience="some-other-audience")
         assert "OIDC_AUDIENCE" in caplog.text
 
+    def test_no_warning_when_trailing_slash_audience_becomes_identifier_uri(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="mcp_kubecost.config.oidc"):
+            provider = _real_entra_proxy(
+                tmp_path,
+                oidc_audience="api://kubecost-mcp/",
+                oidc_required_scopes=["mcp-access"],
+            )
+        assert provider.identifier_uri == "api://kubecost-mcp"
+        assert "OIDC_AUDIENCE" not in caplog.text
+
     async def test_mixin_routes_metadata_and_idempotent_dcr_work_on_entra_provider(self, tmp_path: Path) -> None:
         provider = _real_entra_proxy(tmp_path)
         routes = provider.get_routes(MCP_PATH)
