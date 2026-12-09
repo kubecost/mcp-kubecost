@@ -1,6 +1,7 @@
 """OIDC authentication provider factory.
 
-Builds a FastMCP ``OIDCProxy`` from environment-backed settings when
+Builds a FastMCP ``OIDCProxy`` (or ``AzureProvider`` when ``OIDC_ISSUER_URL``
+points to Microsoft Entra ID) from environment-backed settings when
 ``AUTH_MODE=oidc``. Returns ``None`` when OIDC is not enabled, letting
 the server start without auth on the MCP endpoint.
 
@@ -21,11 +22,14 @@ import uuid
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
 from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.server.auth.oauth_proxy import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.models import UpstreamTokenSet
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
+from fastmcp.server.auth.providers.azure import OIDC_SCOPES as ENTRA_OIDC_SCOPES, AzureProvider
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.utilities.auth import decode_jwt_header
 from key_value.aio.errors.wrappers import DecryptionError
@@ -52,8 +56,101 @@ _AUTHORIZATION_SERVER_METADATA_PATH = "/.well-known/oauth-authorization-server"
 _OIDC_METADATA_PATH = "/.well-known/openid-configuration"
 _PROTECTED_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource"
 
+# Microsoft Entra ID authority hosts recognized for automatic AzureProvider selection.
+_ENTRA_AUTHORITIES = frozenset(
+    {
+        "login.microsoftonline.com",
+        "login.microsoftonline.us",
+        "login.partner.microsoftonline.cn",
+    }
+)
+
+# Path segments that cannot be an Entra tenant ID (GUID, domain, or multi-tenant keyword).
+_ENTRA_NON_TENANT_SEGMENTS = frozenset({".well-known", "v2.0", "discovery", "oauth2"})
+
 # Per-request: True when the current verification token is the OIDC id_token.
 _verify_id_token: ContextVar[bool] = ContextVar("oidc_verify_id_token", default=False)
+
+
+def _parse_entra_issuer(issuer_url: str) -> tuple[str, str] | None:
+    """Return ``(base_authority, tenant_id)`` when ``issuer_url`` is Microsoft Entra ID.
+
+    Returns ``None`` for non-Entra issuers. Raises ``ConfigError`` when the host is an
+    Entra authority but no tenant segment is present in the path.
+    """
+    parsed = urlparse(issuer_url)
+    host = (parsed.hostname or "").lower()
+    if host not in _ENTRA_AUTHORITIES:
+        return None
+
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    if not segments or segments[0].lower() in _ENTRA_NON_TENANT_SEGMENTS:
+        raise ConfigError(
+            f"Microsoft Entra ID OIDC_ISSUER_URL ({issuer_url!r}) must include the tenant ID "
+            f"(for example: https://{host}/<tenant-id>/v2.0/.well-known/openid-configuration)"
+        )
+    return host, segments[0]
+
+
+def _parse_entra_scopes(
+    scopes: list[str],
+    *,
+    audience: str | None,
+) -> tuple[list[str], list[str], str | None]:
+    """Split ``OIDC_REQUIRED_SCOPES`` into Entra custom scopes, OIDC scopes, and identifier URI.
+
+    Entra v2.0 requires custom API scopes to be prefixed with the app's Application ID URI
+    (e.g. ``api://<client-id>/mcp-access``) on outbound requests, while its access tokens
+    carry only the short scope name (``mcp-access``) in the ``scp`` claim and never include
+    standard OIDC scopes (``openid``, ``profile``, ``email``, ``offline_access``).
+
+    Returns ``(custom_short_scopes, oidc_scopes, identifier_uri)``.
+    """
+    oidc_scopes: list[str] = []
+    custom_scopes: list[str] = []
+    discovered_uris: list[str] = []
+
+    for scope in scopes:
+        if scope in ENTRA_OIDC_SCOPES:
+            oidc_scopes.append(scope)
+            continue
+        if "://" in scope:
+            uri, _, short_name = scope.rpartition("/")
+            if not short_name or "://" not in uri:
+                raise ConfigError(
+                    f"Invalid Microsoft Entra ID scope {scope!r}: expected '<identifier-uri>/<scope-name>' "
+                    "or an unprefixed scope name such as 'mcp-access'"
+                )
+            discovered_uris.append(uri)
+            custom_scopes.append(short_name)
+        elif "/" in scope:
+            raise ConfigError(
+                f"Invalid Microsoft Entra ID scope {scope!r}: expected '<identifier-uri>/<scope-name>' "
+                "or an unprefixed scope name such as 'mcp-access'"
+            )
+        else:
+            custom_scopes.append(scope)
+
+    unique_uris = list(dict.fromkeys(discovered_uris))
+    if len(unique_uris) > 1:
+        raise ConfigError(
+            "Microsoft Entra ID allows only one API resource per access token, but "
+            f"OIDC_REQUIRED_SCOPES references multiple Application ID URIs: {', '.join(unique_uris)}"
+        )
+
+    unique_custom_scopes = list(dict.fromkeys(custom_scopes))
+    if not unique_custom_scopes:
+        raise ConfigError(
+            "Microsoft Entra ID requires at least one custom API scope in OIDC_REQUIRED_SCOPES "
+            "(for example, 'mcp-access' or 'api://<client-id>/mcp-access'). Standard OIDC scopes "
+            "(openid, profile, email, offline_access) are not included in Entra access token 'scp' claims."
+        )
+
+    identifier_uri: str | None = unique_uris[0] if unique_uris else None
+    if identifier_uri is None and audience and "://" in audience:
+        identifier_uri = audience.rstrip("/")
+
+    return unique_custom_scopes, list(dict.fromkeys(oidc_scopes)), identifier_uri
 
 
 def looks_like_jwt(token: str) -> bool:
@@ -81,10 +178,14 @@ class AdaptiveTokenVerifier(TokenVerifier):
         return await self._access_verifier.verify_token(token)
 
 
-class AdaptiveOidcProxy(OIDCProxy):
-    """OIDC proxy that verifies JWT access tokens, else the OIDC id_token.
+class KubecostProxyMixin(OAuthProxy):
+    """Shared ``OAuthProxy`` overrides for all Kubecost OAuth/OIDC providers.
 
-    Also makes Dynamic Client Registration idempotent — see ``register_client``.
+    Provides:
+    - Fixed ``/oauth/mcp`` operational routes and root ``/.well-known/*`` aliases
+    - Deterministic HMAC-derived Dynamic Client Registration IDs
+    - ``DecryptionError`` guards on stored OAuth state after key rotation
+    - Operator-visible warnings when an authorization code is rejected
     """
 
     def __init__(
@@ -97,8 +198,6 @@ class AdaptiveOidcProxy(OIDCProxy):
         super().__init__(**kwargs)
         self._dcr_client_id_key: bytes = dcr_client_id_key.encode()
         self._storage_dir = storage_dir
-        self._logged_opaque: bool = False
-        self._install_adaptive_verifier()
 
     def _derive_client_id(self, client_info: OAuthClientInformationFull) -> str:
         """Return a stable client_id for a registration: same metadata, same id.
@@ -280,6 +379,25 @@ class AdaptiveOidcProxy(OIDCProxy):
             )
             return None
 
+
+class AdaptiveOidcProxy(KubecostProxyMixin, OIDCProxy):
+    """OIDC proxy that verifies JWT access tokens, else the OIDC id_token.
+
+    Inherits fixed routes, idempotent DCR, and ``DecryptionError`` guards from
+    ``KubecostProxyMixin``.
+    """
+
+    def __init__(
+        self,
+        *,
+        dcr_client_id_key: str,
+        storage_dir: Path,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(dcr_client_id_key=dcr_client_id_key, storage_dir=storage_dir, **kwargs)
+        self._logged_opaque: bool = False
+        self._install_adaptive_verifier()
+
     def _install_adaptive_verifier(self) -> None:
         """Wrap FastMCP's access-token JWTVerifier with an id_token fallback."""
         access_verifier = self._token_validator
@@ -309,6 +427,15 @@ class AdaptiveOidcProxy(OIDCProxy):
 
     def _uses_alternate_verification(self) -> bool:
         return _verify_id_token.get()
+
+
+class KubecostEntraProvider(KubecostProxyMixin, AzureProvider):
+    """Microsoft Entra ID provider with Kubecost's fixed routes, DCR, and storage guards.
+
+    Delegates Entra-specific OAuth behavior (dropping RFC 8707 ``resource``, prefixing
+    custom API scopes with ``identifier_uri``, validating short-form ``scp`` claims,
+    and sending scopes during token exchange and refresh) to FastMCP's ``AzureProvider``.
+    """
 
 
 _TLS_HINT = (
@@ -356,8 +483,12 @@ def _startup_failure_hint(exc: BaseException) -> str:
     return _METADATA_HINT
 
 
-def create_oidc_provider(settings: Settings | None = None) -> OIDCProxy | None:
-    """Return a configured ``OIDCProxy`` if OIDC is enabled, else ``None``.
+def create_oidc_provider(settings: Settings | None = None) -> OAuthProxy | None:
+    """Return a configured OAuth/OIDC proxy if OIDC is enabled, else ``None``.
+
+    Automatically selects ``KubecostEntraProvider`` (backed by FastMCP's
+    ``AzureProvider``) when ``OIDC_ISSUER_URL`` targets Microsoft Entra ID, and
+    ``AdaptiveOidcProxy`` (backed by ``OIDCProxy``) for all other OIDC providers.
 
     Parameters
     ----------
@@ -366,7 +497,7 @@ def create_oidc_provider(settings: Settings | None = None) -> OIDCProxy | None:
 
     Returns
     -------
-    OIDCProxy | None
+    OAuthProxy | None
         The provider to pass as ``auth=`` to ``FastMCP()``, or ``None`` to
         leave the endpoint unauthenticated.
     """
@@ -390,9 +521,11 @@ def create_oidc_provider(settings: Settings | None = None) -> OIDCProxy | None:
     assert settings.oidc_jwt_signing_key is not None
     assert settings.oidc_storage_encryption_key is not None
 
+    entra_target = _parse_entra_issuer(settings.oidc_issuer_url)
     logger.info(
-        "OIDC enabled — provider=%s, external_url=%s, mcp_path=%s, oauth_prefix=%s",
+        "OIDC enabled — provider=%s, entra=%s, external_url=%s, mcp_path=%s, oauth_prefix=%s",
         settings.oidc_issuer_url,
+        entra_target is not None,
         settings.external_url,
         MCP_PATH,
         OAUTH_PREFIX,
@@ -418,6 +551,45 @@ def create_oidc_provider(settings: Settings | None = None) -> OIDCProxy | None:
             file_store,
             fernet=Fernet(settings.oidc_storage_encryption_key.encode()),
         )
+        if entra_target is not None:
+            base_authority, tenant_id = entra_target
+            required_scopes, oidc_scopes, identifier_uri = _parse_entra_scopes(
+                settings.oidc_required_scopes,
+                audience=settings.oidc_audience,
+            )
+            effective_identifier_uri = identifier_uri or f"api://{settings.oidc_client_id}"
+            # _parse_entra_scopes strips a trailing slash before adopting a URI audience as
+            # identifier_uri, so compare the same normalized form here.
+            normalized_audience = settings.oidc_audience.rstrip("/") if settings.oidc_audience else None
+            if normalized_audience and normalized_audience not in (
+                settings.oidc_client_id,
+                effective_identifier_uri,
+            ):
+                logger.warning(
+                    "OIDC_AUDIENCE=%r is ignored for Microsoft Entra ID; tokens are validated "
+                    "against client_id (%s) and identifier_uri (%s).",
+                    settings.oidc_audience,
+                    settings.oidc_client_id,
+                    effective_identifier_uri,
+                )
+            return KubecostEntraProvider(
+                client_id=settings.oidc_client_id,
+                client_secret=settings.oidc_client_secret,
+                tenant_id=tenant_id,
+                base_authority=base_authority,
+                identifier_uri=identifier_uri,
+                required_scopes=required_scopes,
+                additional_authorize_scopes=oidc_scopes or None,
+                base_url=f"{settings.external_url}{OAUTH_PREFIX}",
+                resource_base_url=settings.external_url,
+                redirect_path=OAUTH_CALLBACK_PATH,
+                allowed_client_redirect_uris=settings.oidc_allowed_client_redirect_uris,
+                client_storage=encrypted_storage,
+                jwt_signing_key=settings.oidc_jwt_signing_key,
+                require_authorization_consent="remember",
+                dcr_client_id_key=settings.oidc_storage_encryption_key,
+                storage_dir=storage_dir,
+            )
         return AdaptiveOidcProxy(
             config_url=settings.oidc_issuer_url,
             client_id=settings.oidc_client_id,

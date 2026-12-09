@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, urlparse
 from uuid import UUID, uuid4
 
 import httpx
@@ -17,6 +18,8 @@ from cryptography.fernet import Fernet
 from fastmcp.server.auth.cimd import CIMDClientManager, CIMDDocument, CIMDFetchError
 from fastmcp.server.auth.oauth_proxy.models import InvalidRedirectUriError, ProxyDCRClient, UpstreamTokenSet
 from fastmcp.server.auth.oidc_proxy import OIDCConfiguration, OIDCProxy
+from fastmcp.server.auth.providers.azure import AzureProvider
+from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.server.auth.redirect_validation import validate_redirect_uri
 from key_value.aio.adapters.pydantic import PydanticAdapter
 from key_value.aio.errors.wrappers import DecryptionError
@@ -28,7 +31,7 @@ from key_value.aio.stores.filetree import (
 from key_value.aio.stores.memory import MemoryStore
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 from mcp.server.auth.handlers.register import RegistrationHandler
-from mcp.server.auth.provider import RegistrationError
+from mcp.server.auth.provider import AuthorizationParams, RegistrationError
 from mcp.server.auth.settings import ClientRegistrationOptions
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import AnyUrl
@@ -41,6 +44,9 @@ from mcp_kubecost.config.oidc import (
     OAUTH_PREFIX,
     AdaptiveOidcProxy,
     AdaptiveTokenVerifier,
+    KubecostEntraProvider,
+    _parse_entra_issuer,
+    _parse_entra_scopes,
     create_oidc_provider,
     looks_like_jwt,
 )
@@ -898,3 +904,279 @@ class TestDCRNativeApplicationType:
         stored = await proxy.get_client(client_id)
         assert stored is not None
         assert stored.client_id == client_id
+
+
+# ---------------------------------------------------------------------------
+# Microsoft Entra ID (AzureProvider) support
+# ---------------------------------------------------------------------------
+
+_ENTRA_TENANT = "11111111-2222-3333-4444-555555555555"
+_ENTRA_CLIENT_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+_ENTRA_OIDC = {
+    **_OIDC,
+    "oidc_issuer_url": f"https://login.microsoftonline.com/{_ENTRA_TENANT}/v2.0/.well-known/openid-configuration",
+    "oidc_client_id": _ENTRA_CLIENT_ID,
+    "oidc_audience": _ENTRA_CLIENT_ID,
+    "oidc_required_scopes": [
+        "openid",
+        "profile",
+        "offline_access",
+        f"api://{_ENTRA_CLIENT_ID}/mcp-access",
+    ],
+}
+
+
+def _real_entra_proxy(tmp_path: Path, **overrides: Any) -> KubecostEntraProvider:
+    settings = _settings(**{**_ENTRA_OIDC, "oidc_storage_path": str(tmp_path), **overrides})
+    with patch("mcp_kubecost.config.oidc.install_oauth_page_branding"):
+        provider = create_oidc_provider(settings)
+    assert isinstance(provider, KubecostEntraProvider)
+    return provider
+
+
+class TestParseEntraIssuer:
+    @pytest.mark.parametrize(
+        ("issuer_url", "expected"),
+        [
+            (
+                f"https://login.microsoftonline.com/{_ENTRA_TENANT}/v2.0/.well-known/openid-configuration",
+                ("login.microsoftonline.com", _ENTRA_TENANT),
+            ),
+            (
+                f"https://login.microsoftonline.com/{_ENTRA_TENANT}/v2.0",
+                ("login.microsoftonline.com", _ENTRA_TENANT),
+            ),
+            (
+                "https://login.microsoftonline.com/organizations/v2.0/.well-known/openid-configuration",
+                ("login.microsoftonline.com", "organizations"),
+            ),
+            (
+                f"https://login.microsoftonline.us/{_ENTRA_TENANT}/v2.0/.well-known/openid-configuration",
+                ("login.microsoftonline.us", _ENTRA_TENANT),
+            ),
+            (
+                f"https://login.partner.microsoftonline.cn/{_ENTRA_TENANT}/v2.0/.well-known/openid-configuration",
+                ("login.partner.microsoftonline.cn", _ENTRA_TENANT),
+            ),
+            (
+                "https://keycloak.example.com/realms/kubecost/.well-known/openid-configuration",
+                None,
+            ),
+            (
+                "https://dev-12345.okta.com/.well-known/openid-configuration",
+                None,
+            ),
+        ],
+    )
+    def test_detects_entra_authorities_and_extracts_tenant(
+        self, issuer_url: str, expected: tuple[str, str] | None
+    ) -> None:
+        assert _parse_entra_issuer(issuer_url) == expected
+
+    @pytest.mark.parametrize(
+        "issuer_url",
+        [
+            "https://login.microsoftonline.com/.well-known/openid-configuration",
+            "https://login.microsoftonline.com/v2.0/.well-known/openid-configuration",
+            "https://login.microsoftonline.com/",
+        ],
+    )
+    def test_rejects_entra_issuer_without_tenant(self, issuer_url: str) -> None:
+        with pytest.raises(ConfigError, match="must include the tenant ID"):
+            _parse_entra_issuer(issuer_url)
+
+
+class TestParseEntraScopes:
+    def test_splits_reporter_style_scopes_and_preserves_identifier_uri(self) -> None:
+        custom, oidc, identifier_uri = _parse_entra_scopes(
+            ["openid", "profile", "offline_access", f"api://{_ENTRA_CLIENT_ID}/mcp-access"],
+            audience=_ENTRA_CLIENT_ID,
+        )
+        assert custom == ["mcp-access"]
+        assert oidc == ["openid", "profile", "offline_access"]
+        assert identifier_uri == f"api://{_ENTRA_CLIENT_ID}"
+
+    def test_accepts_unprefixed_custom_scope(self) -> None:
+        custom, oidc, identifier_uri = _parse_entra_scopes(["mcp-access"], audience=None)
+        assert custom == ["mcp-access"]
+        assert oidc == []
+        assert identifier_uri is None
+
+    def test_preserves_custom_application_id_uri_from_scope(self) -> None:
+        custom, oidc, identifier_uri = _parse_entra_scopes(
+            ["openid", "api://kubecost-mcp/read", "api://kubecost-mcp/write"],
+            audience=None,
+        )
+        assert custom == ["read", "write"]
+        assert oidc == ["openid"]
+        assert identifier_uri == "api://kubecost-mcp"
+
+    def test_uses_uri_audience_as_identifier_uri_for_unprefixed_scopes(self) -> None:
+        custom, oidc, identifier_uri = _parse_entra_scopes(
+            ["mcp-access"],
+            audience="api://kubecost-mcp/",
+        )
+        assert custom == ["mcp-access"]
+        assert oidc == []
+        assert identifier_uri == "api://kubecost-mcp"
+
+    def test_rejects_oidc_only_scopes(self) -> None:
+        with pytest.raises(ConfigError, match="at least one custom API scope"):
+            _parse_entra_scopes(["openid", "profile", "offline_access"], audience=None)
+
+    def test_rejects_multiple_identifier_uris(self) -> None:
+        with pytest.raises(ConfigError, match="multiple Application ID URIs"):
+            _parse_entra_scopes(["api://app-a/read", "api://app-b/write"], audience=None)
+
+    @pytest.mark.parametrize("bad_scope", ["api://cid/", "foo/bar"])
+    def test_rejects_malformed_scope(self, bad_scope: str) -> None:
+        with pytest.raises(ConfigError, match="Invalid Microsoft Entra ID scope"):
+            _parse_entra_scopes([bad_scope], audience=None)
+
+
+class TestKubecostEntraProvider:
+    def test_kwargs_still_exist_on_azure_provider(self) -> None:
+        sig = inspect.signature(AzureProvider.__init__)
+        for kwarg in (
+            "client_id",
+            "client_secret",
+            "tenant_id",
+            "base_authority",
+            "identifier_uri",
+            "required_scopes",
+            "additional_authorize_scopes",
+            "base_url",
+            "resource_base_url",
+            "redirect_path",
+            "allowed_client_redirect_uris",
+            "client_storage",
+            "jwt_signing_key",
+            "require_authorization_consent",
+        ):
+            assert kwarg in sig.parameters, f"AzureProvider.__init__ no longer accepts {kwarg!r}"
+        assert KubecostEntraProvider.get_client is not AzureProvider.get_client
+
+    async def test_authorize_drops_resource_and_prefixes_upstream_scopes(self, tmp_path: Path) -> None:
+        provider = _real_entra_proxy(tmp_path)
+        client = OAuthClientInformationFull(
+            client_id="mcp-client-1",
+            redirect_uris=[AnyUrl("http://127.0.0.1:54321/callback")],
+            grant_types=["authorization_code", "refresh_token"],
+            response_types=["code"],
+            scope="mcp-access",
+            token_endpoint_auth_method="none",
+        )
+        await provider.register_client(client)
+
+        params = AuthorizationParams(
+            state="client-state",
+            scopes=["mcp-access"],
+            code_challenge="challenge-value",
+            redirect_uri=AnyUrl("http://127.0.0.1:54321/callback"),
+            redirect_uri_provided_explicitly=True,
+            resource="https://mcp.example/mcp",
+        )
+        redirect_url = await provider.authorize(client, params)
+        txn_id = parse_qs(urlparse(redirect_url).query)["txn_id"][0]
+        txn = await provider._transaction_store.get(key=txn_id)
+        assert txn is not None
+        assert txn.resource is None
+
+        upstream_url = provider._build_upstream_authorize_url(txn_id, txn.model_dump())
+        upstream_query = parse_qs(urlparse(upstream_url).query)
+        assert "resource" not in upstream_query
+        upstream_scopes = upstream_query["scope"][0].split()
+        assert f"api://{_ENTRA_CLIENT_ID}/mcp-access" in upstream_scopes
+        assert "openid" in upstream_scopes
+        assert "profile" in upstream_scopes
+        assert "offline_access" in upstream_scopes
+
+    def test_token_validator_requires_short_scope_and_accepts_client_id_or_identifier_uri(self, tmp_path: Path) -> None:
+        provider = _real_entra_proxy(tmp_path)
+        verifier = provider._token_validator
+        assert isinstance(verifier, JWTVerifier)
+        assert verifier.required_scopes == ["mcp-access"]
+        assert verifier.audience == [_ENTRA_CLIENT_ID, f"api://{_ENTRA_CLIENT_ID}"]
+        assert verifier.issuer == f"https://login.microsoftonline.com/{_ENTRA_TENANT}/v2.0"
+
+    def test_custom_identifier_uri_propagates_to_verifier_and_scope_prefixing(self, tmp_path: Path) -> None:
+        provider = _real_entra_proxy(
+            tmp_path,
+            oidc_audience=None,
+            oidc_required_scopes=["openid", "api://kubecost-mcp/mcp-access"],
+        )
+        assert provider.identifier_uri == "api://kubecost-mcp"
+        verifier = provider._token_validator
+        assert isinstance(verifier, JWTVerifier)
+        assert verifier.required_scopes == ["mcp-access"]
+        assert verifier.audience == [_ENTRA_CLIENT_ID, "api://kubecost-mcp"]
+        assert provider._prepare_scopes_for_token_exchange(["mcp-access"]) == [
+            "api://kubecost-mcp/mcp-access",
+            "openid",
+            "offline_access",
+        ]
+        assert provider._translate_scopes_from_idp(["api://kubecost-mcp/mcp-access", "openid"]) == [
+            "mcp-access",
+            "openid",
+        ]
+
+    def test_warns_only_on_unmatched_audience(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING, logger="mcp_kubecost.config.oidc"):
+            _real_entra_proxy(tmp_path, oidc_audience=_ENTRA_CLIENT_ID)
+        assert "OIDC_AUDIENCE" not in caplog.text
+
+        with caplog.at_level(logging.WARNING, logger="mcp_kubecost.config.oidc"):
+            _real_entra_proxy(tmp_path / "other", oidc_audience="some-other-audience")
+        assert "OIDC_AUDIENCE" in caplog.text
+
+    def test_no_warning_when_trailing_slash_audience_becomes_identifier_uri(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="mcp_kubecost.config.oidc"):
+            provider = _real_entra_proxy(
+                tmp_path,
+                oidc_audience="api://kubecost-mcp/",
+                oidc_required_scopes=["mcp-access"],
+            )
+        assert provider.identifier_uri == "api://kubecost-mcp"
+        assert "OIDC_AUDIENCE" not in caplog.text
+
+    async def test_mixin_routes_metadata_and_idempotent_dcr_work_on_entra_provider(self, tmp_path: Path) -> None:
+        provider = _real_entra_proxy(tmp_path)
+        routes = provider.get_routes(MCP_PATH)
+        paths = {route.path for route in routes}
+        assert "/oauth/mcp/authorize" in paths
+        assert "/oauth/mcp/callback" in paths
+        assert "/oauth/mcp/register" in paths
+        assert "/.well-known/oauth-authorization-server/oauth/mcp" in paths
+        assert "/.well-known/oauth-authorization-server" in paths
+        assert "/.well-known/oauth-protected-resource/mcp" in paths
+        assert "/.well-known/oauth-protected-resource" in paths
+
+        app = Starlette(routes=routes)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://mcp.example") as client:
+            response = await client.get(f"/.well-known/oauth-authorization-server{OAUTH_PREFIX}")
+        assert response.status_code == 200
+        metadata = response.json()
+        assert metadata["scopes_supported"] == ["mcp-access"]
+        assert metadata["client_id_metadata_document_supported"] is True
+
+        # Idempotent DCR from KubecostProxyMixin
+        body = {
+            "redirect_uris": ["http://127.0.0.1:41234/callback"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "scope": "mcp-access",
+            "token_endpoint_auth_method": "none",
+        }
+        handler = RegistrationHandler(provider=provider, options=ClientRegistrationOptions(enabled=True))
+        first = json.loads(bytes((await handler.handle(_dcr_request(body))).body))
+        second = json.loads(bytes((await handler.handle(_dcr_request(body))).body))
+        assert first["client_id"] == second["client_id"]
+        UUID(first["client_id"])
+
+    async def test_decryption_error_guard_applies_to_entra_provider(self, tmp_path: Path) -> None:
+        provider = _real_entra_proxy(tmp_path)
+        provider._client_store = MagicMock()
+        provider._client_store.get = AsyncMock(side_effect=DecryptionError("bad key"))
+        assert await provider.get_client("some-client-id") is None

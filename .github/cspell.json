@@ -12,6 +12,7 @@
   ],
   "language": "en",
   "words": [
+    "AADSTS",
     "addopts",
     "aggregator",
     "AKIA",
@@ -74,6 +75,7 @@
     "lookback",
     "mebibytes",
     "MemoryStore",
+    "microsoftonline",
     "Milli",
     "millicores",
     "mkdirs",
