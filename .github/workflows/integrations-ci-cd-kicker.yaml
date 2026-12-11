@@ -16,6 +16,8 @@ on:
       KC_ACTIONS_BOT_APP_PRIVATE_KEY:
         required: true
 
+permissions: {}
+
 jobs:
   trigger:
     runs-on: ubuntu-latest
