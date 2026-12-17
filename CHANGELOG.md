@@ -9,6 +9,14 @@ Package, Helm chart, and git tags currently use **0.17.2** (`v0.17.2`); 0.17.0 i
 
 ## [Unreleased]
 
+## [0.17.6] - 2026-12-17
+
+Security patch for the 0.17 line; no changes to the MCP surface.
+
+### Changed
+
+- Dependency security updates: minimum `fastmcp` raised to 3.4.16, which carries the 3.x backports of FastMCP's resource-template, OpenAPI argument and authenticated-proxy fixes. `uv.lock` is refreshed within existing constraints (including `python-multipart` 0.0.36, `urllib3` 2.8.1, `uvicorn` 0.58.0 and the OpenTelemetry extra at 0.67b2).
+
 ## [0.17.2] - 2026-11-09
 
 Security patch for the 0.17 line, backported from `main`; no changes to the MCP surface.
