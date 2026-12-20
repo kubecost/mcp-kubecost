@@ -15,6 +15,10 @@
 # broken Dockerfile in review. The PUBLISH job env below is the single gate for
 # login, push, and the PR comment — do not re-derive it per step, or the three will
 # drift and we will comment about an image that was never pushed.
+#
+# Every published build is also copied to Harbor dev (kubecost/mcp-kubecost:sha-<short>)
+# by dispatching "Copy to Harbor" in Apptio-PNE/kubecost-deploy. Only the sha- tag is
+# sent: it is unique per commit, so a later build never overwrites it in Harbor.
 name: Docker build
 
 on:
@@ -53,6 +57,10 @@ permissions:
 jobs:
   docker-build:
     runs-on: ubuntu-latest
+    outputs:
+      # True only when the image really reached ICR (see the digest tripwire below).
+      published: ${{ env.PUBLISH == 'true' && steps.build.outputs.digest != '' }}
+      sha_image: ${{ steps.sha-tag.outputs.image }}
     env:
       # Single source of truth for "this run can publish": the canonical repo, and an
       # event that carries secrets. `github.repository` is the *base* repo on
@@ -108,6 +116,19 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Pick the immutable sha- tag
+        id: sha-tag
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          IMAGE=$(grep -m1 ':sha-' <<<"$TAGS" || true)
+          if [ -z "$IMAGE" ]; then
+            echo "::error::metadata-action produced no sha- tag: $TAGS"
+            exit 1
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
       - name: Image path summary
         if: env.PUBLISH == 'true'
         run: |
@@ -155,3 +176,36 @@ jobs:
               issue_number: context.issue.number,
               body,
             });
+
+  # Fire-and-forget, as in kubecost-cost-model's deploy_branch.yaml: the copy and its
+  # Twistlock scan run in kubecost-deploy, so look there for the result. The
+  # dispatch app needs actions:write on kubecost-deploy only.
+  copy-to-harbor:
+    needs: docker-build
+    if: needs.docker-build.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Generate kubecost-deploy app token
+        id: deploy-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.APPTIO_PNE_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.APPTIO_PNE_DISPATCH_APP_PRIVATE_KEY }}
+          owner: Apptio-PNE
+          repositories: kubecost-deploy
+          permission-actions: write
+
+      - name: Dispatch Copy to Harbor
+        env:
+          GH_TOKEN: ${{ steps.deploy-app-token.outputs.token }}
+          IMAGE: ${{ needs.docker-build.outputs.sha_image }}
+        run: |
+          set -euo pipefail
+          gh workflow run "Copy to Harbor" \
+            --repo Apptio-PNE/kubecost-deploy \
+            --ref main \
+            -f docker_image="$IMAGE" \
+            -f push_to_production=false
+          HARBOR="kubecost/${IMAGE##*/}"
+          echo "Dispatched Harbor dev copy: \`${IMAGE}\` → \`${HARBOR}\`" | tee -a "$GITHUB_STEP_SUMMARY"
