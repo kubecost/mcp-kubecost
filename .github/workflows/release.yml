@@ -873,6 +873,44 @@ jobs:
             echo "Digest: \`${ECR_DIGEST}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Copy the versioned image to Harbor dev and production (kubecost/mcp-kubecost and
+  # kubecost/releases/mcp-kubecost) by dispatching "Copy to Harbor" in
+  # Apptio-PNE/kubecost-deploy. Fire-and-forget: the copy and its Twistlock scan run
+  # there. set_latest stays off, so Harbor's latest is never moved by a release.
+  publish-harbor:
+    needs: [build, publish-image]
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry-run
+    runs-on: ubuntu-latest
+    permissions: {}     # uses a GitHub App token, not GITHUB_TOKEN
+    steps:
+      - name: Generate kubecost-deploy app token
+        id: deploy-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.APPTIO_PNE_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.APPTIO_PNE_DISPATCH_APP_PRIVATE_KEY }}
+          owner: Apptio-PNE
+          repositories: kubecost-deploy
+          permission-actions: write
+
+      - name: Dispatch Copy to Harbor (dev + production)
+        env:
+          GH_TOKEN: ${{ steps.deploy-app-token.outputs.token }}
+          IMAGE: ${{ needs.publish-image.outputs.image }}
+        run: |
+          set -euo pipefail
+          gh workflow run "Copy to Harbor" \
+            --repo Apptio-PNE/kubecost-deploy \
+            --ref main \
+            -f docker_image="$IMAGE" \
+            -f push_to_production=true
+          NAME="${IMAGE##*/}"
+          {
+            echo "### Harbor"
+            echo ""
+            echo "Dispatched copy of \`${IMAGE}\` to \`kubecost/${NAME}\` and \`kubecost/releases/${NAME}\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # The v* tag is created by `gh release create` with GITHUB_TOKEN, and events
   # caused by GITHUB_TOKEN do not start new workflow runs. The `push: tags`
   # trigger in integrations-ci-cd-kicker.yaml therefore never fires for a
