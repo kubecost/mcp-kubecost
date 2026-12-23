@@ -218,6 +218,46 @@ jobs:
             exit 1
           }
 
+      - name: Render authMode none with NodePort or LoadBalancer (expect failure)
+        run: |
+          for type in NodePort LoadBalancer; do
+            if out=$(helm template mcp-kubecost "$CHART_DIR" \
+              --namespace mcp-kubecost \
+              --set config.authMode=none \
+              --set "service.type=$type" 2>&1); then
+              echo "expected helm template to fail with authMode=none and service.type=$type" >&2
+              echo "$out" >&2
+              exit 1
+            fi
+            echo "$out"
+            echo "$out" | grep -F -q 'config.authMode "none" with a NodePort or LoadBalancer service is not permitted' || {
+              echo "helm failed, but not because authMode=none was combined with service.type=$type:" >&2
+              echo "$out" >&2
+              exit 1
+            }
+          done
+
+      - name: Render authMode none with a shared API key (expect failure)
+        run: |
+          for set_arg in \
+            "config.kubecostApiKey.value=test-key" \
+            "config.kubecostApiKey.existingSecret=kubecost-api-key"; do
+            if out=$(helm template mcp-kubecost "$CHART_DIR" \
+              --namespace mcp-kubecost \
+              --set config.authMode=none \
+              --set "$set_arg" 2>&1); then
+              echo "expected helm template to fail with authMode=none and $set_arg" >&2
+              echo "$out" >&2
+              exit 1
+            fi
+            echo "$out"
+            echo "$out" | grep -F -q 'config.authMode "none" with a shared config.kubecostApiKey is not permitted' || {
+              echo "helm failed, but not because authMode=none was combined with a shared API key:" >&2
+              echo "$out" >&2
+              exit 1
+            }
+          done
+
       - name: Reject enabled routes without hostnames (expect failure)
         run: |
           for case in \

@@ -14,7 +14,7 @@ This server has two independent, optional auth layers. One protects the **MCP HT
 
 | Mode      | MCP `/mcp`                                                            | Kubecost `X-API-KEY`         |
 | --------- | --------------------------------------------------------------------- | ---------------------------- |
-| `none`    | No auth — **not permitted when `httproute` or `ingress` is enabled**  | Optional env/header fallback |
+| `none`    | No auth — **Helm refuses some setups** (see the warning below)        | Optional env/header fallback |
 | `open`    | No auth enforcement; explicitly acknowledged as exposed               | Optional env/header fallback |
 | `oidc`    | Valid OIDC token via FastMCP `OIDCProxy`                              | Optional env/header fallback |
 | `api_key` | Incoming `X-API-KEY` required (same as `REQUIRE_CLIENT_API_KEY=true`) | Header forwarded to Kubecost |
@@ -28,9 +28,15 @@ on ephemeral generated keys.
 > [!TIP]
 > To require **both** OIDC identity and a per-request `X-API-KEY`, set `authMode: oidc` and `requireClientApiKey: true`.
 > [!WARNING]
-> If `httproute.enabled: true` or `ingress.enabled: true`, `authMode` must **not** be `"none"`.
-> Set `authMode` to at least `"open"` to acknowledge the exposure, or to a stricter mode such as `"oidc"` or `"api_key"`.
+> With Helm, `authMode` must **not** be `"none"` when any of these is true:
+>
+> - `httpRoute.enabled: true` or `ingress.enabled: true`
+> - `service.type` is `NodePort` or `LoadBalancer`
+> - a shared key is set (`config.kubecostApiKey.value` or `config.kubecostApiKey.existingSecret`), unless `requireClientApiKey: true`, under which the shared key is never handed to a caller
+>
+> Set `authMode` to `"oidc"` to require a login, to `"api_key"` to make every caller send its own Kubecost key (only its presence is checked here; Kubecost decides whether it is valid), or to `"open"` to accept the exposure knowingly.
 > Helm will fail pre-install/pre-upgrade if this constraint is violated.
+> Only the Helm chart refuses these setups. Outside Helm, the server starts with them anyway.
 >
 > ```yaml
 > # values.yaml — minimum required when exposing a route
@@ -62,6 +68,8 @@ The MCP supports both per MCP client keys or a shared key assigned to the MCP se
 | `KUBECOST_API_KEY` environment variable | Process-wide fallback             |
 
 Header wins when both are set. Neither is required; with no key the outbound request is unauthenticated.
+
+A shared key is used for every caller who sends no `X-API-KEY` header. Under `none` or `open` nothing checks who the caller is, so unless `requireClientApiKey` is `true`, anyone who can reach `/mcp` can query Kubecost with that key. Under `oidc`, only authenticated callers can, and they all share the one key.
 
 `REQUIRE_CLIENT_API_KEY=true` (Helm: `config.requireClientApiKey`) rejects HTTP requests that arrive without the header. The check runs **before** the environment fallback, so a configured `KUBECOST_API_KEY` does not satisfy it. STDIO is never gated.
 
