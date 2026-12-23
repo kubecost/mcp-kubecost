@@ -74,7 +74,18 @@ Header wins when both are set. Neither is required; with no key the outbound req
 | Inbound `X-API-KEY` | Cannot send headers    | Optional or required         |
 | Kubecost key        | `KUBECOST_API_KEY` env | Header, then env             |
 
-Local HTTP: `uv run fastmcp run config/fastmcp-http.json` (port 3030).
+Local HTTP: `uv run fastmcp run config/fastmcp-http.json` or `just serve` (port 3030) listens on `127.0.0.1` only. To accept other machines on purpose, add `--host 0.0.0.0` to the `fastmcp run` command, together with a login (`AUTH_MODE=oidc` or `api_key`). FastMCP turns its Host/Origin guard on by itself only for a loopback address, so with `--host 0.0.0.0` it is off unless you set `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION`.
+
+The container image (`mcp-kubecost-http`) listens on `0.0.0.0` inside the container. `just docker-build-run` publishes it on `127.0.0.1` only and runs it with the strict guard (`FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true`). Without a login, a container published on the network answers anyone who can reach it, and only a login stops direct callers. `api_key` only requires that a key is present; Kubecost decides whether it is valid.
+
+The Host/Origin guard protects against web pages only: it checks the `Host` and `Origin` headers, and a client that is not a browser can send any value. The container's default, `auto`, leaves two browser cases open, including when the port is published on `127.0.0.1` only:
+
+- A foreign page that reaches it by a name or address other than a loopback one (`localhost`, `127.0.0.1`, `::1`) can send requests but cannot read the answers.
+- With DNS rebinding, a page can read the answers.
+
+An OIDC login or the strict guard (`FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true` with allowlists, the chart's default) closes both. With `api_key`, a rebinding page can send any string as the key, so it gets Kubecost data unless Kubecost rejects that key. By default the local command, bound to `127.0.0.1`, refuses both cases.
+
+Without OIDC or the strict guard, only pages from loopback origins get CORS access.
 
 ## Related docs
 

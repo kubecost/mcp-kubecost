@@ -43,9 +43,10 @@ docker-build-run:
     echo -e "\033[33m  fastmcp call ./config/mcp-http.json kubecost_get_container_sizing --input-json '{\"window\": \"15d\"}'\033[0m"
     docker run --rm \
       --name mcp-kubecost \
-      -p 3030:3030 \
+      -p 127.0.0.1:3030:3030 \
       -e KUBECOST_BASE_URL=http://host.docker.internal:9090  \
       -e FASTMCP_LOG_LEVEL=DEBUG \
+      -e FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true \
       mcp-kubecost
 
 # Install dependencies and create virtual environment

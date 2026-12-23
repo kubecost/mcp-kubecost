@@ -18,7 +18,18 @@ import sys
 
 from dotenv import load_dotenv
 
-_FASTMCP_ARGS = ("fastmcp", "run", "config/fastmcp-http.json", "--skip-env", "--path", "/mcp")
+# The config file binds loopback for local use. The container must listen beyond
+# its own loopback, and the CLI flag wins over the file.
+_FASTMCP_ARGS = (
+    "fastmcp",
+    "run",
+    "config/fastmcp-http.json",
+    "--skip-env",
+    "--host",
+    "0.0.0.0",
+    "--path",
+    "/mcp",
+)
 
 
 def _configure_http_logging() -> None:
@@ -47,6 +58,17 @@ def _load_env_file() -> None:
     load_dotenv(".env")
 
 
+def _default_host_origin_protection() -> None:
+    """Default FastMCP's Host/Origin guard to ``auto`` when nothing has set it.
+
+    FastMCP turns the guard on by itself only for a loopback bind, and the
+    container binds every interface. Not ``true``: that answers 421 to every host
+    name not on an allowlist. A value from the operator, ``.env`` or the chart's
+    ConfigMap wins, so this must run after ``_load_env_file``.
+    """
+    os.environ.setdefault("FASTMCP_HTTP_HOST_ORIGIN_PROTECTION", "auto")
+
+
 def _telemetry_enabled() -> bool:
     mode = os.environ.get("FASTMCP_TELEMETRY_MODE", "off").strip().lower()
     return mode not in {"", "off"}
@@ -59,6 +81,7 @@ def _fastmcp_args() -> tuple[str, ...]:
 
 def main() -> None:
     _load_env_file()
+    _default_host_origin_protection()
     _configure_http_logging()
 
     args = _fastmcp_args()

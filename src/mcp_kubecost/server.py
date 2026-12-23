@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -10,6 +11,7 @@ import time
 from argparse import ArgumentParser
 from collections.abc import Callable
 from importlib.metadata import version as pkg_version
+from typing import Literal
 
 # Disable FastMCP banner before importing FastMCP
 os.environ["FASTMCP_SHOW_SERVER_BANNER"] = "false"
@@ -20,6 +22,7 @@ from dotenv import load_dotenv
 # body level, so the cache must be populated from a fully-loaded environment.
 load_dotenv(".env")
 
+import fastmcp  # noqa: E402
 from fastmcp import FastMCP  # noqa: E402
 from fastmcp.server.middleware.rate_limiting import RateLimitingMiddleware  # noqa: E402
 from mcp.server.streamable_http import MCP_PROTOCOL_VERSION_HEADER, MCP_SESSION_ID_HEADER  # noqa: E402
@@ -72,25 +75,53 @@ _SERVER_INSTRUCTIONS = (
 # CORS middleware but allows only `mcp-protocol-version` there, so token
 # requests using HTTP Basic client auth are blocked the same way.
 #
-# Credentials stay off: MCP clients authenticate with a bearer token in the
-# header, never a cookie, so `*` origins carry no ambient-authority risk.
+# Credentials stay off: no client needs a cookie. Which origins may read a
+# response depends on what protects the server:
+#
+# - With a FastMCP auth provider (OIDC), any origin. The caller has to present a
+#   bearer token in the header, which a foreign page does not have.
+# - With the strict Host/Origin guard (``True``), any origin. The guard rejects
+#   an unlisted origin before CORS is reached.
+# - Otherwise, loopback origins only. Without a login, being able to reach the
+#   server is the only authority there is, and a page on any site can reach it
+#   through the visitor's browser, so a foreign page must not read the answers.
+#   ``api_key`` is in this group: it sets no auth provider, and ``X-API-KEY`` is
+#   not in ``allow_headers``, so cross-origin browser clients could not send it
+#   anyway.
+#
 # `www-authenticate` is exposed because that is where the client reads the
 # `resource_metadata` URL that starts OAuth discovery.
-_BROWSER_CORS = Middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=[
-        "Authorization",
-        "Content-Type",
-        "Accept",
-        "Last-Event-ID",
-        MCP_SESSION_ID_HEADER,
-        MCP_PROTOCOL_VERSION_HEADER,
-    ],
-    expose_headers=[MCP_SESSION_ID_HEADER, "WWW-Authenticate"],
-    max_age=600,
-)
+_LOOPBACK_ORIGIN_REGEX = r"https?://(localhost|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|\[::1\])(:[0-9]{1,5})?"
+
+
+def _browser_cors(*, allow_any_origin: bool) -> Middleware:
+    """CORS middleware for the HTTP app; Starlette full-matches the regex."""
+    return Middleware(
+        CORSMiddleware,
+        allow_origins=["*"] if allow_any_origin else [],
+        allow_origin_regex=None if allow_any_origin else _LOOPBACK_ORIGIN_REGEX,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Accept",
+            "Last-Event-ID",
+            MCP_SESSION_ID_HEADER,
+            MCP_PROTOCOL_VERSION_HEADER,
+        ],
+        expose_headers=[MCP_SESSION_ID_HEADER, "WWW-Authenticate"],
+        max_age=600,
+    )
+
+
+def _is_loopback_host(host: str) -> bool:
+    """True for ``localhost`` or a loopback IP address; anything else is not."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -186,19 +217,59 @@ class _DcrRateLimitMiddleware:
 
 
 class KubecostMCP(FastMCP):
-    """FastMCP that applies ``_BROWSER_CORS`` to the whole HTTP app.
+    """FastMCP that applies browser CORS to the whole HTTP app and warns on exposure.
 
     Overriding ``http_app`` rather than passing ``middleware=`` at startup is
     what makes this reach the deployed server: the container runs ``fastmcp
     run`` (see ``otel_entrypoint``), which builds the app itself and offers no
-    way to inject ASGI middleware.
+    way to inject ASGI middleware. ``run_http_async`` is overridden because it
+    is where the bind address is known.
     """
 
-    def http_app(self, *args, middleware: list[Middleware] | None = None, **kwargs):
-        extra: list[Middleware] = [_BROWSER_CORS]
+    def http_app(
+        self,
+        *args,
+        middleware: list[Middleware] | None = None,
+        host_origin_protection: bool | Literal["auto"] | None = None,
+        **kwargs,
+    ):
+        guard = host_origin_protection
+        if guard is None:
+            guard = fastmcp.settings.http_host_origin_protection
+        # ``is True``: "auto" is truthy but does not reject foreign origins on every bind.
+        extra: list[Middleware] = [_browser_cors(allow_any_origin=self.auth is not None or guard is True)]
         if get_settings().auth_mode == AuthMode.OIDC:
             extra.append(Middleware(_DcrRateLimitMiddleware))
-        return super().http_app(*args, middleware=[*extra, *(middleware or [])], **kwargs)
+        return super().http_app(
+            *args,
+            middleware=[*extra, *(middleware or [])],
+            host_origin_protection=host_origin_protection,
+            **kwargs,
+        )
+
+    async def run_http_async(
+        self,
+        show_banner: bool = True,
+        transport: Literal["http", "streamable-http", "sse"] = "http",
+        host: str | None = None,
+        port: int | None = None,
+        *args,
+        **kwargs,
+    ) -> None:
+        settings = get_settings()
+        bind_host = host if host is not None else fastmcp.settings.host
+        # require_client_api_key is documented as equivalent to AUTH_MODE=api_key.
+        if (
+            settings.auth_mode is AuthMode.NONE
+            and not settings.require_client_api_key
+            and not _is_loopback_host(bind_host)
+        ):
+            logger.warning(
+                "Listening on %r without a login: anyone who can reach this address can call every tool. "
+                "Set AUTH_MODE to oidc or api_key, or to open to acknowledge the exposure.",
+                bind_host,
+            )
+        await super().run_http_async(show_banner, transport, host, port, *args, **kwargs)
 
 
 def create_server(server_name) -> FastMCP:
