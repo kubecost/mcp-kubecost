@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import re
+from functools import partial
 from typing import Any
 from unittest.mock import patch
 
+import httpx2
 import pytest
+from fastmcp import Client, FastMCP
+from fastmcp.client.transports import StreamableHttpTransport
+from pytest_httpx import HTTPXMock
 
 from mcp_kubecost.auth import (
     MissingClientApiKeyError,
     client_supplied_api_key,
     resolve_api_key,
 )
-from mcp_kubecost.config.settings import AuthMode, Settings
+from mcp_kubecost.client import get
+from mcp_kubecost.config.settings import AuthMode, Settings, is_http_mode
 
 _SETTINGS: dict[str, Any] = dict(
     kubecost_base_url="http://localhost:9090",
@@ -108,3 +115,73 @@ class TestRequireClientApiKey:
 
     def test_disabled_by_default_no_raise(self):
         assert _resolve({}) is None
+
+
+def _server_calling_kubecost() -> FastMCP:
+    server = FastMCP("t")
+
+    @server.tool
+    async def call_kubecost() -> dict:
+        return await get("/model/allocation")
+
+    return server
+
+
+def _sent_key(httpx_mock: HTTPXMock) -> str:
+    request = httpx_mock.get_request()
+    assert request is not None
+    return request.headers["X-API-KEY"]
+
+
+class TestRequireClientApiKeyWithoutHttpHints:
+    """A server started from Python leaves no trace of HTTP in argv or the environment."""
+
+    @pytest.fixture(autouse=True)
+    def gated_server_with_a_shared_key(self, monkeypatch):
+        monkeypatch.delenv("FASTMCP_TRANSPORT", raising=False)
+        monkeypatch.setattr("sys.argv", ["python", "my_server.py"])
+        assert not is_http_mode()
+        settings = _settings(require_client_api_key=True, KUBECOST_API_KEY="shared")
+        with (
+            patch("mcp_kubecost.auth.get_settings", return_value=settings),
+            patch("mcp_kubecost.client.get_settings", return_value=settings),
+        ):
+            yield
+
+    async def _call_over_http(self, headers: dict[str, str]):
+        app = _server_calling_kubecost().http_app()
+        in_process_client = partial(httpx2.AsyncClient, transport=httpx2.ASGITransport(app=app))
+        transport = StreamableHttpTransport(
+            "http://127.0.0.1/mcp", headers=headers, httpx_client_factory=in_process_client
+        )
+        async with app.router.lifespan_context(app), Client(transport) as client:
+            return await client.call_tool("call_kubecost", raise_on_error=False)
+
+    async def test_call_without_a_key_is_refused(self, httpx_mock: HTTPXMock):
+        result = await self._call_over_http({})
+        assert result.is_error
+        assert "REQUIRE_CLIENT_API_KEY" in str(result.content)
+        assert httpx_mock.get_requests() == []
+
+    async def test_callers_key_is_sent(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(url=re.compile(r".*/model/allocation"), json={})
+        await self._call_over_http({"X-API-KEY": "caller"})
+        assert _sent_key(httpx_mock) == "caller"
+
+    def test_background_task_from_a_call_without_a_key_is_refused(self):
+        """A task worker has no live request, only the headers of the one that started it."""
+        from fastmcp.server.dependencies import _background_task_headers  # private: no public way to set it
+
+        token = _background_task_headers.set({"host": "mcp.example", "accept": "application/json"})
+        try:
+            with pytest.raises(MissingClientApiKeyError):
+                resolve_api_key()
+        finally:
+            _background_task_headers.reset(token)
+
+    async def test_without_an_http_request_the_environment_key_is_used(self, httpx_mock: HTTPXMock):
+        """The in-memory transport has no HTTP request, like STDIO."""
+        httpx_mock.add_response(url=re.compile(r".*/model/allocation"), json={})
+        async with Client(_server_calling_kubecost()) as client:
+            await client.call_tool("call_kubecost")
+        assert _sent_key(httpx_mock) == "shared"

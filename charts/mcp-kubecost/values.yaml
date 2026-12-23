@@ -272,6 +272,11 @@ config:
   # Must not include a port — use kubecostApiPort for that.
   # Evaluated with tpl, so umbrella charts may pass "http://{{ .Release.Name }}-frontend".
   # The standalone default assumes the Kubecost frontend is in the kubecost namespace.
+  # The default is plain http, which suits traffic that stays inside the cluster. An API key
+  # (kubecostApiKey or a caller's X-API-KEY) then travels unencrypted, and the server logs a
+  # startup warning when kubecostApiKey is set, requireClientApiKey is true or authMode is
+  # api_key. Use https, or restrict the traffic with a NetworkPolicy, which limits who can
+  # connect but does not encrypt.
   kubecostApiBaseUrl: http://kubecost-frontend.kubecost.svc.cluster.local
   # config.kubecostApiPort is appended to kubecostApiBaseUrl to form KUBECOST_BASE_URL.
   kubecostApiPort: 9090

@@ -63,6 +63,8 @@ The chart refuses to render `config.authMode: none`, its default, when any of th
 
 `config.authMode: open` accepts the exposure. With a shared key and `requireClientApiKey: false`, `open` lets anyone who can reach the service query Kubecost with that key. A `ClusterIP` service is not private either: any pod in the cluster can reach it unless a NetworkPolicy prevents it (see [Network isolation](#network-isolation)).
 
+The default `config.kubecostApiBaseUrl` is plain http inside the cluster, so a key sent to Kubecost, shared or per caller, is not encrypted on the way. That is a trade-off rather than an error: use an https address if the network between the pods is not trusted, or keep the traffic inside the cluster and restrict it with a NetworkPolicy (which limits who can connect but does not encrypt). With a shared key, `requireClientApiKey: true` or `authMode: api_key`, the server logs a startup warning.
+
 ## Kubecost parent chart
 
 The MCP, by default, is bundled with the Kubecost helm installation in v3.3+. This repo may have newer versions of the MCP available for users looking for the latest improvements. The MCP should be compatible with any version of Kubecost 3.x, though be sure to read the release notes for any dependencies.

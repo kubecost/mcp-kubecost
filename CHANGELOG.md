@@ -19,6 +19,9 @@ Package, Helm chart, and git tags currently use **0.17.1** (`v0.17.1`); 0.17.0 i
 
 ### Changed
 
+- **BREAKING: `KUBECOST_BASE_URL`, and `OIDC_ISSUER_URL` under `AUTH_MODE=oidc`, are now refused at startup if they contain `@`.** A user name and password in `KUBECOST_BASE_URL` used to be sent as `Authorization: Basic` next to `X-API-KEY`, for example to an authenticating proxy, and were written to the logs. Basic auth through the URL is no longer possible, and no setting replaces it. Remove the credentials from the URL; a Kubecost API key belongs in `KUBECOST_API_KEY`. A host that embeds this package is affected too if its environment holds a stray `KUBECOST_BASE_URL` containing `@`. The chart schema now refuses `@` in `config.kubecostApiBaseUrl`.
+- Per-request URL lines from the HTTP clients are logged only at `DEBUG`. The warning for a failed Kubecost call now includes its HTTP status.
+- The server logs a startup warning when `KUBECOST_BASE_URL` is plain `http` to a host other than loopback and a shared key is set or a caller key is required.
 - **BREAKING (contract 11.0 → 12.0): all tool and prompt names are now prefixed `kubecost_<verb>_<noun>`.** The surface was using three patterns (`kubecost_list_windows`, `get_kubecost_*`, and bare `get_*`); everything is now consistently self-namespaced so library-embedding hosts (which receive no `Namespace` mount) can assemble a flat tool list without collisions. No response field renames — the snake_case 11.0 wire contract is unchanged.
 
   Full tool rename mapping:
@@ -84,6 +87,10 @@ Package, Helm chart, and git tags currently use **0.17.1** (`v0.17.1`); 0.17.0 i
 
 ### Fixed
 
+- The HTTP client shared by all callers no longer stores cookies from Kubecost or a proxy in front of it, so one caller's session cookie cannot be sent with another caller's request. This ends cookie-based session affinity in a proxy in front of Kubecost, and a proxy that expects its cookie back no longer gets it.
+- The `DEBUG` settings dump masks `OIDC_ISSUER_URL` and `MCP_EXTERNAL_URL` values that contain `@`.
+- The startup line naming `OTEL_EXPORTER_OTLP_ENDPOINT` no longer prints any of a password that contains `/`, `?` or `#`.
+- `REQUIRE_CLIENT_API_KEY` is now enforced on a server started from Python (for example `mcp.run(transport="http")`), which previously fell back to the shared key.
 - `AUTH_MODE=oidc` now works with Microsoft Entra ID. When `OIDC_ISSUER_URL` points at `login.microsoftonline.com`, `login.microsoftonline.us`, or `login.partner.microsoftonline.cn`, the server uses FastMCP's Entra-aware provider instead of the generic OIDC proxy, so sign-in no longer fails with `AADSTS9010010` (RFC 8707 `resource` parameter) or `AADSTS28003`/`AADSTS28000` (unprefixed scopes), and tokens are validated against Entra's short-form `scp` claim. No new setting is needed. `OIDC_REQUIRED_SCOPES` accepts either short (`mcp-access`) or prefixed (`api://<id>/mcp-access`) scopes, and a custom Application ID URI is kept. Startup now fails with a configuration error when no custom API scope is configured or when scopes mix Application ID URIs. See [Microsoft Entra ID](docs/auth/auth-technical.md#microsoft-entra-id) in the auth docs.
 - Container image now carries a populated CA trust store. The runtime rootfs installs `ca-certificates` with rpm scriptlets disabled, so `update-ca-trust extract` never ran and its generated bundles were absent, leaving `/etc/pki/tls/cert.pem` dangling and OpenSSL with zero trusted anchors. This surfaced only after the FastMCP 4 upgrade, because FastMCP 4 verifies TLS against the system trust store (via `truststore`) where FastMCP 3 used certifi's bundled PEM — OIDC discovery against a publicly trusted issuer failed with `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate` and the server crash-looped. Private CAs mounted into `/etc/pki/ca-trust/source/anchors` are honoured.
 - OIDC startup failures now explain the failure that actually occurred. A TLS verification failure points at the trust store and private-CA mounting, and a connection failure points at DNS and pod egress, instead of both claiming the issuer returned an HTML login page.

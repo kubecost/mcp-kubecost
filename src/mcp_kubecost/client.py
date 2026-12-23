@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
 import httpx
@@ -85,6 +86,9 @@ def start_http_client() -> httpx.AsyncClient:
         _http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(settings.request_timeout_seconds, connect=10.0, write=10.0, pool=10.0),
             verify=_resolve_verify(settings.ssl_verify),
+            # Callers with different keys share this client, so a stored session cookie
+            # would send one caller's session with another's request. Accept none.
+            cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
         )
     return _http_client
 

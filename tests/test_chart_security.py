@@ -207,6 +207,13 @@ def test_default_values_render(tmp_path):
     assert "AUTH_MODE" not in docs["ConfigMap"]["data"]
 
 
+@pytest.mark.parametrize("url", ["http://token@kubecost", "http://user:pw@kubecost", "http://a/b@kubecost"])
+def test_credentials_in_the_kubecost_url_are_refused(tmp_path, url):
+    result = _helm_template(tmp_path, {"config": {"kubecostApiBaseUrl": url}}, _CHART, check=False)
+    assert result.returncode != 0
+    assert "kubecostApiBaseUrl" in result.stderr
+
+
 @pytest.mark.parametrize("key", _SHARED_KEYS, ids=["value", "existingSecret"])
 def test_none_with_shared_key_is_refused(tmp_path, key):
     _assert_refused(

@@ -7,6 +7,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 from mcp_kubecost.telemetry import (
     _auto_instrumentation_loaded,
     _redact_endpoint,
@@ -64,6 +66,22 @@ class TestRedactEndpoint:
 
     def test_strips_userinfo(self):
         assert _redact_endpoint("https://api:s3cret@collector:4318/v1/traces") == "https://collector:4318/v1/traces"
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("http://s3cret@otel:4318", "http://otel:4318"),
+            ("user:s3cret@otel:4318", "otel:4318"),
+            ("http:/user:s3cret@otel", "otel"),
+            ("https://user:12/s3cret@otel:4318", "https://otel:4318"),
+            ("https://user:12?s3cret@otel:4318", "https://otel:4318"),
+            ("https://user:12#s3cret@otel:4318", "https://otel:4318"),
+            ("https://user:s3@s3cret@otel:4318", "https://otel:4318"),
+            ("https://user:[s3cret@otel:4318", "https://otel:4318"),
+        ],
+    )
+    def test_hides_credentials_whatever_the_password_contains(self, url, expected):
+        assert _redact_endpoint(url) == expected
 
 
 class TestLogTelemetryStatus:
