@@ -10,6 +10,22 @@ Releases are cut by the **release pipeline** workflow (`.github/workflows/releas
 
 `workflow_dispatch` runs the workflow file **from the branch you dispatch on**, so a `release/X.Y` branch must carry the current `release.yml` and `ci.yml` (see below).
 
+## Verifying a released image
+
+The release pipeline signs a build provenance attestation for each image it publishes. To check an image, with the [GitHub CLI](https://cli.github.com/) signed in:
+
+```bash
+gh attestation verify oci://icr.io/kubecost/mcp-kubecost:vX.Y.Z \
+  --repo kubecost/mcp-kubecost \
+  --signer-workflow kubecost/mcp-kubecost/.github/workflows/release.yml
+```
+
+A successful check shows that a run of `release.yml` in this repository attested the image with that digest. A failed one exits non-zero. The provenance records the commit the pipeline was dispatched on, not the version-bump commit that the release tag points to.
+
+- The attestation covers the multi-arch index digest, which is what a `vX.Y.Z` tag resolves to. The single-platform manifests under it have no signed attestation of their own.
+- The public ECR copy (`oci://public.ecr.aws/kubecost/mcp-kubecost:vX.Y.Z`) has the same digest, so the same command verifies it.
+- Releases published before attestation was added, patches from a `release/X.Y` branch whose `release.yml` predates it, and the `pr-<n>`, branch and `sha-` images from **Docker build**, have no attestation.
+
 ## Labels: which lines does a change ship in?
 
 Every PR into `main` needs one of:
@@ -53,6 +69,7 @@ Also confirm the ruleset allows the release bot / `DEPLOY_KEY` to push to `relea
 ## Pitfalls
 
 - Releases are immutable once published, so every asset (including the SBOMs) must be passed to the single `gh release create` in `build`. Uploading to a published release fails with `HTTP 422: Cannot upload assets to an immutable release`; `build` therefore runs the two Trivy SBOM scans itself, after the version-bump commit (so the root package carries the released version) and before `gh release create`, writing into `dist/`. An existing release cannot be repaired after the fact.
+- If the **attest-image** job fails, the GitHub Release exists and the image is already in ICR (including `latest` from `main`), but the Helm index, parent chart, public ECR, Harbor and downstream notification are all skipped. Use **Re-run failed jobs**: it signs the digest already pushed, without rebuilding, then runs the skipped jobs. **Re-run all jobs** fails at the **Bump version** step: it checks out the dispatched commit again, and its push is rejected because the branch already has the bump commit. If the fault is in the workflow itself, a re-run uses the same file, so fix it and release the next patch.
 - Never dispatch a minor/major from `release/*`; the pipeline refuses.
 - Behaviour that is breaking on `main` (such as `image.registry` precedence) is still breaking when backported: say so in the patch's changelog entry.
 - Backports are opt-in per PR. Nothing is backported automatically.
