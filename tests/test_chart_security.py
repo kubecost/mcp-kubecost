@@ -278,15 +278,21 @@ def _parent_chart(tmp_path):
     [
         (
             {"config": {"kubecostApiKey": {"value": "test-key"}}},
-            'mcp.config.authMode "none" with a shared mcp.config.kubecostApiKey is not permitted',
+            ['mcp.config.authMode "none" with a shared mcp.config.kubecostApiKey is not permitted'],
         ),
-        ({"service": {"type": "NodePort"}}, 'mcp.config.authMode "none" with a NodePort or LoadBalancer service'),
-        ({"ingress": {"enabled": True}}, 'mcp.config.authMode "none" with an exposed route is not permitted'),
+        (
+            {"service": {"type": "NodePort"}},
+            ['mcp.config.authMode "none" with a NodePort or LoadBalancer service', 'mcp.service.type "NodePort"'],
+        ),
+        (
+            {"ingress": {"enabled": True}},
+            ['mcp.config.authMode "none" with an exposed route', "enabling mcp.httpRoute or mcp.ingress"],
+        ),
     ],
     ids=["shared-key", "node-port", "ingress"],
 )
 def test_subchart_refusals_name_the_aliased_values(tmp_path, values, expected):
-    message = _assert_refused(tmp_path, {"mcp": values}, expected, chart=_parent_chart(tmp_path))
+    message = _assert_refused(tmp_path, {"mcp": values}, *expected, chart=_parent_chart(tmp_path))
     # A path without the alias would send the operator to a key their values file does not have.
     assert re.findall(r"(?<!mcp\.)\b(?:config|service)\.\w+", message) == []
 
