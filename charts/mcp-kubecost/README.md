@@ -108,7 +108,7 @@ shapes, so a typo in a variable name fails at runtime rather than at `helm templ
 
 `config.forwardedAllowIps` defaults to `""`, disabling uvicorn's trust in forwarded client addresses and schemes. Set it only when those headers are needed, using known proxy IPs or CIDRs. Use `"*"` only when every path to the pod passes through a proxy that overwrites client-supplied headers. This setting does not authorize clients.
 
-OAuth registration shares one process-wide budget: 120 requests/minute, burst 60. HTTP 429 includes `Retry-After: 60`. Changing forwarded-header trust does not change this budget. The limiter slows storage abuse but does not cap accumulated client files.
+OAuth registration, authorize and the consent page each have one process-wide budget: 120 requests/minute, burst 60. HTTP 429 includes `Retry-After: 60`. On those routes a request body over 16 KiB gets 413 and a query string over 8 KiB gets 414. Changing forwarded-header trust does not change these limits. They slow storage abuse but do not cap accumulated client registrations.
 
 ## HTTP Host and Origin validation
 
