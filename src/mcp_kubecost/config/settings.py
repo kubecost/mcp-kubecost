@@ -25,7 +25,7 @@ class AuthMode(Enum):
     """Supported authentication modes for the HTTP transport."""
 
     NONE = "none"
-    OPEN = "open"  # Helm: explicit no-auth when a route is exposed; runtime same as none
+    OPEN = "open"  # Explicit no-auth: unlike none, no startup warning on a non-loopback bind
     OIDC = "oidc"
     API_KEY = "api_key"
 

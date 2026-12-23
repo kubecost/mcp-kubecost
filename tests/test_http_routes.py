@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from unittest.mock import MagicMock
 
+import fastmcp
 import httpx
+import pytest
 from fastmcp import FastMCP
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from fastmcp.server.middleware.rate_limiting import RateLimitingMiddleware
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
 from mcp_kubecost.branding import FAVICON_PNG
+from mcp_kubecost.config.settings import AuthMode, get_settings
 from mcp_kubecost.logging_fastmcp import HealthProbeLogFilter
 from mcp_kubecost.middleware import ToolConcurrencyLimitMiddleware
 from mcp_kubecost.server import KubecostMCP, favicon_endpoint, health_endpoint, mcp, version_endpoint
@@ -203,3 +208,184 @@ class TestBrowserCors:
         assert response.headers["access-control-allow-origin"] == "*"
         exposed = {h.strip().lower() for h in response.headers["access-control-expose-headers"].split(",")}
         assert {"www-authenticate", "mcp-session-id"} <= exposed
+
+
+_FOREIGN_ORIGIN = "http://evil.example"
+_LOOPBACK_ORIGIN = "http://localhost:6274"
+
+
+async def _allowed_origins(app, origin: str) -> tuple[str | None, str | None]:
+    """``access-control-allow-origin`` on a preflight and on an actual request."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        preflight = await client.options("/mcp", headers={"Origin": origin, "Access-Control-Request-Method": "POST"})
+        # /version needs no MCP session or lifespan, and passes through the same CORS layer.
+        actual = await client.get("/version", headers={"Origin": origin})
+    return preflight.headers.get("access-control-allow-origin"), actual.headers.get("access-control-allow-origin")
+
+
+async def _unlisted_host_status(app) -> int:
+    """Status for a Host on no allowlist; only an active strict guard answers 421."""
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        return (await client.post("/mcp", json={}, headers={"Host": "unlisted.example"})).status_code
+
+
+def _open_server() -> KubecostMCP:
+    server = KubecostMCP("cors-open-test")
+    server.custom_route("/version", methods=["GET"])(version_endpoint)
+    return server
+
+
+class TestBrowserCorsWithoutLogin:
+    """With no login, only the strict guard may hand out ``*``."""
+
+    @pytest.fixture(autouse=True)
+    def _guard_setting_unset(self, monkeypatch):
+        monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", None)
+
+    async def test_foreign_origin_gets_nothing(self):
+        assert await _allowed_origins(_open_server().http_app(), _FOREIGN_ORIGIN) == (None, None)
+
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            "http://localhost",
+            "https://localhost:8443",
+            "http://127.0.0.1:6274",
+            "http://127.1.2.3",
+            "https://127.0.0.1",
+            "http://[::1]",
+            "http://[::1]:6274",
+        ],
+    )
+    async def test_loopback_origin_is_echoed(self, origin):
+        assert await _allowed_origins(_open_server().http_app(), origin) == (origin, origin)
+
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://evil.example:3030",
+            "null",
+        ],
+    )
+    async def test_lookalike_origin_gets_nothing(self, origin):
+        assert await _allowed_origins(_open_server().http_app(), origin) == (None, None)
+
+    async def test_strict_guard_argument_allows_any_origin(self):
+        app = _open_server().http_app(host_origin_protection=True, allowed_hosts=["test"], allowed_origins=["*"])
+
+        assert await _allowed_origins(app, _FOREIGN_ORIGIN) == ("*", "*")
+
+    async def test_guard_argument_reaches_fastmcp(self):
+        app = _open_server().http_app(host_origin_protection=True, allowed_hosts=["other"])
+
+        assert await _unlisted_host_status(app) == 421
+
+    async def test_strict_guard_setting_allows_any_origin(self, monkeypatch):
+        monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", True)
+        app = _open_server().http_app(allowed_hosts=["test"], allowed_origins=["*"])
+
+        assert await _allowed_origins(app, _FOREIGN_ORIGIN) == ("*", "*")
+        assert await _unlisted_host_status(app) == 421
+
+    @pytest.mark.parametrize("guard", ["auto", False])
+    @pytest.mark.parametrize("by", ["argument", "setting"])
+    async def test_lesser_guard_allows_loopback_only(self, monkeypatch, guard, by):
+        kwargs = {}
+        if by == "argument":
+            kwargs["host_origin_protection"] = guard
+        else:
+            monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", guard)
+        app = _open_server().http_app(**kwargs)
+
+        assert await _allowed_origins(app, _FOREIGN_ORIGIN) == (None, None)
+        assert await _allowed_origins(app, _LOOPBACK_ORIGIN) == (_LOOPBACK_ORIGIN, _LOOPBACK_ORIGIN)
+
+    async def test_caller_middleware_is_kept(self):
+        class Teapot:
+            def __init__(self, app):
+                pass
+
+            async def __call__(self, scope, receive, send):
+                await Response(status_code=418)(scope, receive, send)
+
+        app = _open_server().http_app(middleware=[Middleware(Teapot)])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/version")).status_code == 418
+
+    async def test_explicit_argument_beats_the_setting(self, monkeypatch):
+        monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", True)
+        app = _open_server().http_app(host_origin_protection=False)
+
+        assert await _allowed_origins(app, _FOREIGN_ORIGIN) == (None, None)
+
+
+class TestExposureWarning:
+    @pytest.fixture
+    def recorded(self, monkeypatch) -> list[tuple[tuple, dict]]:
+        """Stub FastMCP's runner so nothing listens; return the calls it received."""
+        calls: list[tuple[tuple, dict]] = []
+
+        async def record(_self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+        monkeypatch.setattr(FastMCP, "run_http_async", record)
+        return calls
+
+    async def _warnings(self, monkeypatch, caplog, *args, auth_mode=AuthMode.NONE, require_key=False, **kwargs):
+        settings = dataclasses.replace(get_settings(), auth_mode=auth_mode, require_client_api_key=require_key)
+        monkeypatch.setattr("mcp_kubecost.server.get_settings", lambda: settings)
+        # The mcp_kubecost loggers may not propagate to caplog's root handler.
+        logger = logging.getLogger("mcp_kubecost.server")
+        logger.addHandler(caplog.handler)
+        caplog.clear()
+        try:
+            # A developer's FASTMCP_LOG_LEVEL=ERROR would otherwise drop the warning.
+            with caplog.at_level(logging.WARNING, logger=logger.name):
+                await KubecostMCP("warn-test").run_http_async(*args, **kwargs)
+        finally:
+            logger.removeHandler(caplog.handler)
+        # A propagating logger reaches caplog.handler twice, so count distinct records.
+        records = {id(r): r for r in caplog.records if r.name == logger.name and r.levelno == logging.WARNING}
+        return [r.getMessage() for r in records.values()]
+
+    @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.20", "::", ""])
+    async def test_warns_on_a_non_loopback_address(self, monkeypatch, caplog, recorded, host):
+        messages = await self._warnings(monkeypatch, caplog, host=host)
+
+        assert len(messages) == 1
+        assert "without a login" in messages[0]
+
+    async def test_warns_when_the_default_host_is_exposed(self, monkeypatch, caplog, recorded):
+        monkeypatch.setattr(fastmcp.settings, "host", "0.0.0.0")
+
+        assert len(await self._warnings(monkeypatch, caplog)) == 1
+
+    async def test_strict_guard_does_not_silence_the_warning(self, monkeypatch, caplog, recorded):
+        """The guard stops web pages, not a direct caller that sends an allowed Host."""
+        monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", True)
+
+        assert len(await self._warnings(monkeypatch, caplog, host="0.0.0.0")) == 1
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "LOCALHOST", "::1"])
+    async def test_silent_on_loopback(self, monkeypatch, caplog, recorded, host):
+        assert await self._warnings(monkeypatch, caplog, host=host) == []
+
+    @pytest.mark.parametrize(
+        ("auth_mode", "require_key"),
+        [(AuthMode.OPEN, False), (AuthMode.API_KEY, False), (AuthMode.OIDC, False), (AuthMode.NONE, True)],
+    )
+    async def test_silent_when_protected_or_acknowledged(self, monkeypatch, caplog, recorded, auth_mode, require_key):
+        messages = await self._warnings(
+            monkeypatch, caplog, host="0.0.0.0", auth_mode=auth_mode, require_key=require_key
+        )
+
+        assert messages == []
+
+    async def test_arguments_reach_fastmcp_unchanged(self, monkeypatch, caplog, recorded):
+        messages = await self._warnings(monkeypatch, caplog, False, "http", "0.0.0.0", 3999, path="/mcp")
+
+        assert len(messages) == 1
+        assert recorded == [((False, "http", "0.0.0.0", 3999), {"path": "/mcp"})]

@@ -47,6 +47,8 @@ uv run fastmcp run fastmcp.json
 uv run fastmcp run config/fastmcp-http.json   # or: just serve
 ```
 
+Both HTTP commands listen on `127.0.0.1` only. To accept other machines on purpose, add `--host 0.0.0.0` to the `fastmcp run` command together with a login (`AUTH_MODE=oidc` or `api_key`).
+
 Install or upgrade the application with the Helm chart:
 
 ```bash
@@ -93,12 +95,12 @@ Releases, version labels and patch backports to older lines: see [`release.md`](
 ## Docker / Kubernetes
 
 ```bash
-just docker-build-run       # build the image locally and run it on port 3030
+just docker-build-run       # build the image locally and run it on 127.0.0.1:3030
 just docker-build-push      # bump the patch version, build multi-arch, push to ECR,
                             # and update the Helm chart image tag
 ```
 
-The Docker image's `CMD` is `/app/.venv/bin/mcp-kubecost-http` ([`otel_entrypoint.py`](../../src/mcp_kubecost/otel_entrypoint.py)), which wraps the server with `opentelemetry-instrument` unless `FASTMCP_TELEMETRY_MODE=off`, and listens on port 3030.
+The Docker image's `CMD` is `/app/.venv/bin/mcp-kubecost-http` ([`otel_entrypoint.py`](../../src/mcp_kubecost/otel_entrypoint.py)), which wraps the server with `opentelemetry-instrument` unless `FASTMCP_TELEMETRY_MODE=off`, and listens on `0.0.0.0:3030` inside the container. `just docker-build-run` publishes that port on `127.0.0.1` only and runs the container with the strict Host/Origin guard (`FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true`).
 
 ## Telemetry
 

@@ -76,6 +76,11 @@ Package, Helm chart, and git tags currently use **0.17.1** (`v0.17.1`); 0.17.0 i
 - Upgraded to FastMCP 4 (`fastmcp>=4.0.9,<5.0`, from `>=3.4.7,<4.0`), which moves the server onto MCP Python SDK 2.x and the sessionless `2026-07-28` protocol with protocol-era negotiation.
 - `FASTMCP_TELEMETRY_MODE` is now read by FastMCP itself as well as by this server's entrypoint. Both accept `off` and `native`, so existing values keep working, but `off` now also disables FastMCP's own native MCP spans in addition to skipping the `opentelemetry-instrument` wrapper. `propagation_only` is newly accepted by FastMCP.
 - Kubecost API calls now verify TLS against the operating system trust store instead of the certifi bundle `httpx` ships with. This matches how FastMCP verifies OIDC discovery, so one CA installed into the container's trust store covers both. `SSL_CA_BUNDLE` (chart: `config.ssl.caBundle`) is unchanged and still trusts that one bundle *instead of* the public roots, for Kubecost calls only; `KUBECOST_SSL_VERIFY=false` still disables verification. Deployments relying on a CA that is in certifi but not in the image's trust store should move it to `global.updateCaTrust`.
+- The local HTTP command (`fastmcp run config/fastmcp-http.json`, `just serve`) now listens on `127.0.0.1` and no longer accepts connections from other machines.
+  - To restore that, add `--host 0.0.0.0` to the `fastmcp run` command (`just serve` takes no arguments), together with a login (`AUTH_MODE=oidc` or `api_key`).
+  - The container image still listens on all interfaces, with FastMCP's Host/Origin guard now defaulting to `auto`. `just docker-build-run` publishes on `127.0.0.1` only and uses the strict guard (`FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true`).
+  - Without OIDC or the strict guard, only pages from loopback origins get CORS access.
+  - With `auto`, a proxy on the same host that rewrites `Host` to localhost makes the server refuse the site's own public origin with 403: forward the public `Host`, or list the origin in `FASTMCP_HTTP_ALLOWED_ORIGINS`.
 
 ### Fixed
 
