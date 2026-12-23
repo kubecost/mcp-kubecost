@@ -112,6 +112,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.13.17" # keep in step with the uv image in the Dockerfile
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
@@ -484,6 +485,9 @@ jobs:
           private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
           owner: kubecost
           repositories: kubecost
+          # Checkout and push the bump branch; open and list its pull request.
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Check out the parent chart repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -504,9 +508,12 @@ jobs:
       - name: Set up yq
         run: |
           set -euo pipefail
+          # Update both together. The checksum is the yq_linux_amd64 digest on the release page.
           YQ_VERSION=v4.53.4
+          YQ_SHA256=f67d8a6a2dc2308c961f83d5ba8707fd4c7c44ad77902fef87eb3a4646cdfa2a
           curl -fsSL -o /tmp/yq \
             "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          echo "${YQ_SHA256}  /tmp/yq" | sha256sum -c -
           sudo install -m 0755 /tmp/yq /usr/local/bin/yq
           yq --version
 

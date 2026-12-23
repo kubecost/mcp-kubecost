@@ -13,9 +13,9 @@ SECRET_PATTERNS = [
         "API key",
     ),
     (
-        r"(?<!@sha256:)\b[0-9a-fA-F]{64}\b",
+        r"(?<!@sha256:)(?<!_SHA256=)\b[0-9a-fA-F]{64}\b",
         "SHA-256 hash",
-    ),  # Negative lookbehind to exclude @sha256: image digests
+    ),  # Not @sha256: image digests or NAME_SHA256= download checksums
     (
         r'(?i)(secret[_-]?key|secretkey)\s*[:=]\s*["\']?[a-zA-Z0-9_\-]{20,}["\']?',
         "Secret key",
