@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,15 +19,19 @@ _CHART = Path(__file__).resolve().parents[1] / "charts" / "mcp-kubecost"
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="Helm is required for chart rendering")
 
 
-def _render(tmp_path, values):
+def _helm_template(tmp_path, values, chart, *, check):
     values_path = tmp_path / "values.yaml"
     values_path.write_text(yaml.safe_dump(values))
-    result = subprocess.run(
-        ["helm", "template", "security", str(_CHART), "--namespace", "finops", "-f", str(values_path)],
-        check=True,
+    return subprocess.run(
+        ["helm", "template", "security", str(chart), "--namespace", "finops", "-f", str(values_path)],
+        check=check,
         capture_output=True,
         text=True,
     )
+
+
+def _render(tmp_path, values, chart=_CHART):
+    result = _helm_template(tmp_path, values, chart, check=True)
     return {doc["kind"]: doc for doc in yaml.safe_load_all(result.stdout) if doc}
 
 
@@ -179,3 +184,152 @@ def test_update_ca_trust_rejects_ambiguous_sources(tmp_path, update_ca_trust, ex
     with pytest.raises(subprocess.CalledProcessError) as excinfo:
         _render(tmp_path, values)
     assert expected in excinfo.value.stderr
+
+
+_SERVICE_REFUSAL = 'config.authMode "none" with a NodePort or LoadBalancer service is not permitted'
+_KEY_REFUSAL = 'config.authMode "none" with a shared config.kubecostApiKey is not permitted'
+_SHARED_KEYS = [{"value": "test-key"}, {"existingSecret": "kubecost-api-key"}]
+_SKIP_SANITY = {"platforms": {"cicd": {"enabled": True, "skipSanityChecks": True}}}
+
+
+def _assert_refused(tmp_path, values, *expected, chart=_CHART):
+    """Assert that Helm refuses ``values``, gives each expected text and names the ways out."""
+    result = _helm_template(tmp_path, values, chart, check=False)
+    assert result.returncode != 0, "expected helm template to refuse these values"
+    for text in (*expected, '"oidc"', '"api_key"', '"open"'):
+        assert text in result.stderr
+    return result.stderr
+
+
+def test_default_values_render(tmp_path):
+    docs = _render(tmp_path, {})
+    assert docs["Service"]["spec"]["type"] == "ClusterIP"
+    assert "AUTH_MODE" not in docs["ConfigMap"]["data"]
+
+
+@pytest.mark.parametrize("key", _SHARED_KEYS, ids=["value", "existingSecret"])
+def test_none_with_shared_key_is_refused(tmp_path, key):
+    _assert_refused(
+        tmp_path,
+        {"config": {"authMode": "none", "kubecostApiKey": key}},
+        _KEY_REFUSAL,
+        # What "open" leaves exposed, and when requireClientApiKey alone is enough.
+        "can still use the shared key",
+        "with a ClusterIP service and no route, set config.requireClientApiKey: true",
+    )
+
+
+@pytest.mark.parametrize("key", _SHARED_KEYS, ids=["value", "existingSecret"])
+def test_none_with_shared_key_renders_when_client_key_is_required(tmp_path, key):
+    values = {"config": {"authMode": "none", "kubecostApiKey": key, "requireClientApiKey": True}}
+    assert _render(tmp_path, values)["ConfigMap"]["data"]["REQUIRE_CLIENT_API_KEY"] == "true"
+
+
+@pytest.mark.parametrize("service_type", ["NodePort", "LoadBalancer"])
+def test_none_with_externally_reachable_service_is_refused(tmp_path, service_type):
+    _assert_refused(tmp_path, {"service": {"type": service_type}}, _SERVICE_REFUSAL)
+
+
+@pytest.mark.parametrize("service_type", ["ClusterIP", "LoadBalancer"])
+def test_open_with_shared_key_renders_without_external_url(tmp_path, service_type):
+    values = {
+        "config": {"authMode": "open", "kubecostApiKey": {"value": "test-key"}},
+        "service": {"type": service_type},
+    }
+    docs = _render(tmp_path, values)
+    assert docs["Service"]["spec"]["type"] == service_type
+    assert docs["ConfigMap"]["data"]["AUTH_MODE"] == "open"
+
+
+def test_api_key_with_node_port_renders(tmp_path):
+    docs = _render(tmp_path, {"config": {"authMode": "api_key"}, "service": {"type": "NodePort"}})
+    assert docs["Service"]["spec"]["type"] == "NodePort"
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({"config": {"kubecostApiKey": {"value": "test-key"}}}, _KEY_REFUSAL),
+        ({"service": {"type": "LoadBalancer"}}, _SERVICE_REFUSAL),
+    ],
+    ids=["shared-key", "load-balancer"],
+)
+def test_skip_sanity_checks_does_not_skip_refusals(tmp_path, values, expected):
+    _assert_refused(tmp_path, {**values, "global": _SKIP_SANITY}, expected)
+
+
+def _parent_chart(tmp_path):
+    """A minimal umbrella chart that includes this one under the ``mcp`` alias."""
+    parent = tmp_path / "parent"
+    shutil.copytree(_CHART, parent / "charts" / "mcp-kubecost")
+    version = yaml.safe_load((_CHART / "Chart.yaml").read_text())["version"]
+    chart = {
+        "apiVersion": "v2",
+        "name": "parent",
+        "version": "0.0.1",
+        "dependencies": [{"name": "mcp-kubecost", "alias": "mcp", "version": version}],
+    }
+    (parent / "Chart.yaml").write_text(yaml.safe_dump(chart))
+    return parent
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (
+            {"config": {"kubecostApiKey": {"value": "test-key"}}},
+            'mcp.config.authMode "none" with a shared mcp.config.kubecostApiKey is not permitted',
+        ),
+        ({"service": {"type": "NodePort"}}, 'mcp.config.authMode "none" with a NodePort or LoadBalancer service'),
+        ({"ingress": {"enabled": True}}, 'mcp.config.authMode "none" with an exposed route is not permitted'),
+    ],
+    ids=["shared-key", "node-port", "ingress"],
+)
+def test_subchart_refusals_name_the_aliased_values(tmp_path, values, expected):
+    message = _assert_refused(tmp_path, {"mcp": values}, expected, chart=_parent_chart(tmp_path))
+    # A path without the alias would send the operator to a key their values file does not have.
+    assert re.findall(r"(?<!mcp\.)\b(?:config|service)\.\w+", message) == []
+
+
+def test_subchart_renders_with_open_and_shared_key(tmp_path):
+    values = {"mcp": {"config": {"authMode": "open", "kubecostApiKey": {"value": "test-key"}}}}
+    docs = _render(tmp_path, values, chart=_parent_chart(tmp_path))
+    assert docs["ConfigMap"]["data"]["AUTH_MODE"] == "open"
+
+
+def test_required_client_key_does_not_allow_node_port(tmp_path):
+    values = {"config": {"requireClientApiKey": True}, "service": {"type": "NodePort"}}
+    _assert_refused(tmp_path, values, _SERVICE_REFUSAL)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"authMode": "api_key"},
+        {
+            "authMode": "oidc",
+            "externalUrl": "https://mcp.example.com",
+            "oidc": {
+                "issuerUrl": "https://idp.example.com/.well-known/openid-configuration",
+                "clientID": "test-client",
+                "clientSecret": "test-secret",
+            },
+        },
+    ],
+    ids=["api_key", "oidc"],
+)
+def test_shared_key_renders_when_the_mode_is_not_none(tmp_path, config):
+    values = {"config": {**config, "kubecostApiKey": {"value": "test-key"}, "requireClientApiKey": False}}
+    assert _render(tmp_path, values)["ConfigMap"]["data"]["AUTH_MODE"] == config["authMode"]
+
+
+@pytest.mark.parametrize(
+    "exposure",
+    [
+        {"service": {"type": "LoadBalancer"}},
+        {"ingress": {"enabled": True, "hosts": [{"host": "mcp.example.com"}]}},
+    ],
+    ids=["load-balancer", "ingress"],
+)
+def test_shared_key_refusal_is_reported_before_the_exposure(tmp_path, exposure):
+    _assert_refused(tmp_path, {**exposure, "config": {"kubecostApiKey": {"value": "test-key"}}}, _KEY_REFUSAL)

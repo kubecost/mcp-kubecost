@@ -30,7 +30,7 @@ Prefer an existing Secret so credentials are not stored in a values file or Helm
 The Deployment defaults to one replica with `Recreate`.
 Multiple replicas are supported when an MCP gateway or OAuth proxy owns session state in front of this chart.
 
-Set `deployment.replicas` greater than 1, switch `deployment.strategy.type` to `RollingUpdate`, keep `config.authMode` at `none` / `open` / `api_key`, and set `persistence.enabled: false`.
+Set `deployment.replicas` greater than 1, switch `deployment.strategy.type` to `RollingUpdate`, keep `config.authMode` at `none` / `open` / `api_key` (`none` only without a shared Kubecost key, or with `config.requireClientApiKey: true`; see [below](#shared-api-key-and-unauthenticated-access)), and set `persistence.enabled: false`.
 
 Helm rejects `replicas > 1` while a PVC is mounted or `authMode` is `oidc` — FileTreeStore is single-writer and cannot share OAuth registrations across pods until shared storage exists.
 
@@ -44,6 +44,24 @@ Helm rejects `replicas > 1` while a PVC is mounted or `authMode` is `oidc` — F
 
 When a PVC is created it defaults to `1Gi`. The StorageClass is `persistence.storageClass`, falling back to the parent chart's `global.defaultStorageClass` and then to the cluster's default StorageClass.
 Set `persistence.storageClass`, `persistence.accessModes`, `persistence.size`, or `persistence.annotations` when the cluster requires different provisioning.
+
+## Shared API key and unauthenticated access
+
+A shared Kubecost key (`config.kubecostApiKey.value` or `config.kubecostApiKey.existingSecret`) is used for every caller who sends no `X-API-KEY` header. Unless callers have to log in or send their own key, anyone who can reach the MCP endpoint can query Kubecost with that key.
+
+The chart refuses to render `config.authMode: none`, its default, when any of these is true:
+
+| Setup                                                             | Allowed with `none` if                    |
+| ----------------------------------------------------------------- | ----------------------------------------- |
+| `ingress.enabled` or `httpRoute.enabled`                          | never                                     |
+| `service.type` is `NodePort` or `LoadBalancer`                    | never                                     |
+| `config.kubecostApiKey.value` or `.existingSecret` is set         | `config.requireClientApiKey` is `true`    |
+
+`global.platforms.cicd.skipSanityChecks` does not turn these checks off.
+
+`config.authMode: oidc` requires a login. `api_key` makes every caller send its own Kubecost key; with it, or with `config.requireClientApiKey: true`, the shared key is never handed to a caller. `api_key` only checks that a key was sent; Kubecost decides whether it is valid, so use `oidc` if Kubecost does not enforce keys.
+
+`config.authMode: open` accepts the exposure. With a shared key and `requireClientApiKey: false`, `open` lets anyone who can reach the service query Kubecost with that key. A `ClusterIP` service is not private either: any pod in the cluster can reach it unless a NetworkPolicy prevents it (see [Network isolation](#network-isolation)).
 
 ## Kubecost parent chart
 

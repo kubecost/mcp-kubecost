@@ -166,16 +166,25 @@ chart's kubecost.caCertsSecretConfig.check.
 {{/*
 Fail on contradictory values, and when referenced existing Secrets are missing
 unless CI/CD skip is on or the cluster is unreachable (helm template / dry-run
-with no kube API). The routing + authMode=none check and the replicas HA check
-are not gated by skipSanityChecks: that flag only skips live Secret lookups.
+with no kube API). The authMode=none checks (exposed route, NodePort/LoadBalancer
+service, shared API key) and the replicas HA check are not gated by
+skipSanityChecks: that flag only skips live Secret lookups.
 */}}
 {{- define "mcp-kubecost.sanityChecks" -}}
 {{- $p := include "mcp-kubecost.valuePrefix" . }}
 {{- include "mcp-kubecost.validateUpdateCaTrust" . }}
 {{- $mode := .Values.config.authMode | default "none" }}
 {{- $routeEnabled := or .Values.httpRoute.enabled .Values.ingress.enabled }}
+{{- /* First: fail stops at one message, and the route and service messages do not say that
+     "open" leaves the shared key usable by anonymous callers. */}}
+{{- if and (eq $mode "none") (or .Values.config.kubecostApiKey.value .Values.config.kubecostApiKey.existingSecret) (not .Values.config.requireClientApiKey) }}
+{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sconfig.authMode \"none\" with a shared %sconfig.kubecostApiKey is not permitted.\n\nA caller who sends no X-API-KEY header would use the shared key, so anyone who can reach the MCP endpoint could query Kubecost with it. Set %sconfig.authMode to \"oidc\" to require a login, or to \"api_key\" to make every caller send its own Kubecost key. \"open\" accepts the exposure knowingly: anyone who can reach the endpoint can still use the shared key. Alternatively, with a ClusterIP service and no route, set %sconfig.requireClientApiKey: true, so the shared key is never handed to a caller.\n" $p $p $p $p) }}
+{{- end }}
 {{- if and $routeEnabled (eq $mode "none") }}
-{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sconfig.authMode must be configured before enabling %shttpRoute or %singress.\n\n%sconfig.authMode \"none\" with an exposed route is not permitted. Set it to \"oidc\" or \"api_key\" to enforce authentication, or to \"open\" to acknowledge intentional unauthenticated exposure (for example an ingress behind a VPN).\n" $p $p $p $p) }}
+{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sconfig.authMode must be configured before enabling %shttpRoute or %singress.\n\n%sconfig.authMode \"none\" with an exposed route is not permitted. Set it to \"oidc\" to require a login, to \"api_key\" to make every caller send its own Kubecost key, or to \"open\" to acknowledge intentional unauthenticated exposure (for example an ingress behind a VPN).\n" $p $p $p $p) }}
+{{- end }}
+{{- if and (eq $mode "none") (has .Values.service.type (list "NodePort" "LoadBalancer")) }}
+{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sconfig.authMode \"none\" with a NodePort or LoadBalancer service is not permitted.\n\n%sservice.type %q can make the MCP endpoint reachable from outside the cluster with no authentication. Set %sconfig.authMode to \"oidc\" to require a login, to \"api_key\" to make every caller send its own Kubecost key, or to \"open\" to accept the exposure knowingly. Otherwise set %sservice.type to \"ClusterIP\".\n" $p $p .Values.service.type $p $p) }}
 {{- end }}
 {{- /* An enabled route must carry its own hostnames. The chart ships these empty
      so a placeholder host is never published, and so config.externalUrl is never
@@ -193,7 +202,7 @@ are not gated by skipSanityChecks: that flag only skips live Secret lookups.
 {{- end }}
 {{- $replicas := ((.Values.deployment).replicas) | default 1 | int }}
 {{- if and (gt $replicas 1) (or (include "mcp-kubecost.persistenceEnabled" .) (eq $mode "oidc")) }}
-{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sdeployment.replicas is greater than 1, but this chart cannot share OAuth storage across pods.\n\nFileTreeStore is single-writer and the OAuth PVC is ReadWriteOnce. Multiple replicas would Multi-Attach the volume or split client registrations across pods.\n\nTo run more than one replica, put an MCP gateway or OAuth proxy in front of this chart, set %sconfig.authMode to none/open/api_key, and set %spersistence.enabled: false. Until shared OAuth storage exists, keep %sdeployment.replicas: 1 when using OIDC.\n" $p $p $p $p) }}
+{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sdeployment.replicas is greater than 1, but this chart cannot share OAuth storage across pods.\n\nFileTreeStore is single-writer and the OAuth PVC is ReadWriteOnce. Multiple replicas would Multi-Attach the volume or split client registrations across pods.\n\nTo run more than one replica, put an MCP gateway or OAuth proxy in front of this chart, set %sconfig.authMode to none/open/api_key (with a shared key, none also needs %sconfig.requireClientApiKey: true), and set %spersistence.enabled: false. Until shared OAuth storage exists, keep %sdeployment.replicas: 1 when using OIDC.\n" $p $p $p $p $p) }}
 {{- end }}
 {{- if ne (include "mcp-kubecost.skipSanityChecks" .) "true" }}
 {{- $ns := lookup "v1" "Namespace" "" .Release.Namespace }}

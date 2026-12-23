@@ -139,7 +139,8 @@ containerSecurityContext:
 automountServiceAccountToken: false
 
 service:
-  # service.type is the Kubernetes Service type.
+  # service.type is the Kubernetes Service type. NodePort and LoadBalancer are refused
+  # while config.authMode is "none".
   type: ClusterIP
   # service.port is the Service port exposed to other pods and ingress controllers.
   port: 3030
@@ -220,6 +221,7 @@ persistence:
 # Defaults to one replica with Recreate, which is required for the RWO OAuth PVC.
 # Multiple replicas are supported when an MCP gateway or OAuth proxy owns session
 # state in front of this chart (authMode none/open/api_key and persistence off).
+# With a shared config.kubecostApiKey, none also needs requireClientApiKey: true.
 # FileTreeStore is single-writer, so replicas > 1 is rejected while a PVC is
 # mounted or authMode is oidc. Switch strategy to RollingUpdate when scaling out.
 deployment:
@@ -256,8 +258,12 @@ probes:
 config:
   # config.authMode controls how the MCP HTTP endpoint is protected.
   # Supported values: none, open, oidc, api_key.
-  #   none    — no auth (default); NOT permitted when httproute or ingress is enabled
-  #   open    — no auth enforcement, but explicitly acknowledged as exposed (required minimum when httproute or ingress is enabled)
+  #   none    — no auth (default); NOT permitted when httproute or ingress is enabled, when
+  #             service.type is NodePort or LoadBalancer, or with a shared config.kubecostApiKey
+  #             (unless requireClientApiKey is true)
+  #   open    — no auth enforcement, but explicitly acknowledged as exposed (the required minimum
+  #             for each setup refused under none). With a shared config.kubecostApiKey, anyone who
+  #             can reach the service can query Kubecost with it (unless requireClientApiKey is true).
   #   oidc    — require a valid OIDC token via FastMCP's OIDCProxy
   #   api_key — require X-API-KEY header (same as requireClientApiKey: true)
   # To require both OIDC and X-API-KEY, set authMode: oidc and requireClientApiKey: true.
@@ -273,7 +279,10 @@ config:
   kubecostApiBasePath: /model
   # config.kubecostApiKey is sent to Kubecost as an X-API-KEY request header.
   # An MCP client may override it per request by sending its own X-API-KEY header.
-  # Use with authMode oidc, open, or none for a shared outbound key.
+  # A shared key is used for every caller that sends no X-API-KEY header. Use it with
+  # authMode oidc (authenticated callers only), or with open to accept that anyone who can
+  # reach the service uses it. Helm refuses it with authMode none unless
+  # requireClientApiKey is true, which stops the shared key being handed to a caller.
   # config.kubecostApiKey.value optionally creates a Secret containing the API key; prefer existingSecret.
   kubecostApiKey:
     value: ""
