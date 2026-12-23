@@ -258,6 +258,30 @@ jobs:
             }
           done
 
+      - name: Reject extraEnv that gets round the login checks (expect failure)
+        run: |
+          for case in \
+            "extraEnv[0].name=KUBECOST_API_KEY|with a shared extraEnv KUBECOST_API_KEY is not permitted" \
+            "config.authMode=api_key,service.type=NodePort,extraEnv[0].name=AUTH_MODE|extraEnv must not set AUTH_MODE" \
+            "config.requireClientApiKey=true,config.kubecostApiKey.value=test-key,extraEnv[0].name=REQUIRE_CLIENT_API_KEY|extraEnv must not set REQUIRE_CLIENT_API_KEY"; do
+            set_arg="${case%%|*}"
+            expect="${case##*|}"
+            if out=$(helm template mcp-kubecost "$CHART_DIR" \
+              --namespace mcp-kubecost \
+              --set "$set_arg" \
+              --set-string 'extraEnv[0].value=none' 2>&1); then
+              echo "expected helm template to fail for $set_arg" >&2
+              echo "$out" >&2
+              exit 1
+            fi
+            echo "$out"
+            echo "$out" | grep -F -q "$expect" || {
+              echo "helm failed for $set_arg, but not with the expected message: $expect" >&2
+              echo "$out" >&2
+              exit 1
+            }
+          done
+
       - name: Reject enabled routes without hostnames (expect failure)
         run: |
           for case in \

@@ -166,19 +166,37 @@ chart's kubecost.caCertsSecretConfig.check.
 {{/*
 Fail on contradictory values, and when referenced existing Secrets are missing
 unless CI/CD skip is on or the cluster is unreachable (helm template / dry-run
-with no kube API). The authMode=none checks (exposed route, NodePort/LoadBalancer
-service, shared API key) and the replicas HA check are not gated by
-skipSanityChecks: that flag only skips live Secret lookups.
+with no kube API). The reserved extraEnv names check, the authMode=none checks
+(exposed route, NodePort/LoadBalancer service, shared API key) and the replicas HA
+check are not gated by skipSanityChecks: that flag only skips live Secret lookups.
 */}}
 {{- define "mcp-kubecost.sanityChecks" -}}
 {{- $p := include "mcp-kubecost.valuePrefix" . }}
 {{- include "mcp-kubecost.validateUpdateCaTrust" . }}
 {{- $mode := .Values.config.authMode | default "none" }}
 {{- $routeEnabled := or .Values.httpRoute.enabled .Values.ingress.enabled }}
-{{- /* First: fail stops at one message, and the route and service messages do not say that
-     "open" leaves the shared key usable by anonymous callers. */}}
-{{- if and (eq $mode "none") (or .Values.config.kubecostApiKey.value .Values.config.kubecostApiKey.existingSecret) (not .Values.config.requireClientApiKey) }}
-{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sconfig.authMode \"none\" with a shared %sconfig.kubecostApiKey is not permitted.\n\nA caller who sends no X-API-KEY header would use the shared key, so anyone who can reach the MCP endpoint could query Kubecost with it. Set %sconfig.authMode to \"oidc\" to require a login, or to \"api_key\" to make every caller send its own Kubecost key. \"open\" accepts the exposure knowingly: anyone who can reach the endpoint can still use the shared key. Alternatively, with a ClusterIP service and no route, set %sconfig.requireClientApiKey: true, so the shared key is never handed to a caller.\n" $p $p $p $p) }}
+{{- /* extraEnv becomes container env, which overrides the ConfigMap the checks below assume.
+     The login settings are refused outright: valueFrom hides their value from Helm. */}}
+{{- $reserved := dict "AUTH_MODE" "config.authMode" "REQUIRE_CLIENT_API_KEY" "config.requireClientApiKey" }}
+{{- $extraEnvKey := false }}
+{{- range .Values.extraEnv }}
+{{- if hasKey $reserved .name }}
+{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sextraEnv must not set %s.\n\nAn extraEnv entry overrides the chart's ConfigMap, so the chart could not check the value in effect. Remove the entry and set %s%s instead.\n" $p .name $p (get $reserved .name)) }}
+{{- end }}
+{{- if eq .name "KUBECOST_API_KEY" }}
+{{- $extraEnvKey = true }}
+{{- end }}
+{{- end }}
+{{- $keySource := "" }}
+{{- if or .Values.config.kubecostApiKey.value .Values.config.kubecostApiKey.existingSecret }}
+{{- $keySource = printf "%sconfig.kubecostApiKey" $p }}
+{{- else if $extraEnvKey }}
+{{- $keySource = printf "%sextraEnv KUBECOST_API_KEY" $p }}
+{{- end }}
+{{- /* Before the route and service checks: fail stops at one message, and theirs do not say
+     that "open" leaves the shared key usable by anonymous callers. */}}
+{{- if and (eq $mode "none") $keySource (not .Values.config.requireClientApiKey) }}
+{{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sconfig.authMode \"none\" with a shared %s is not permitted.\n\nA caller who sends no X-API-KEY header would use the shared key, so anyone who can reach the MCP endpoint could query Kubecost with it. Set %sconfig.authMode to \"oidc\" to require a login, or to \"api_key\" to make every caller send its own Kubecost key. \"open\" accepts the exposure knowingly: anyone who can reach the endpoint can still use the shared key. Alternatively, with a ClusterIP service and no route, set %sconfig.requireClientApiKey: true, so the shared key is never handed to a caller.\n" $p $keySource $p $p) }}
 {{- end }}
 {{- if and $routeEnabled (eq $mode "none") }}
 {{- fail (printf "\n\nFAILURE [mcp-kubecost]: %sconfig.authMode must be configured before enabling %shttpRoute or %singress.\n\n%sconfig.authMode \"none\" with an exposed route is not permitted. Set it to \"oidc\" to require a login, to \"api_key\" to make every caller send its own Kubecost key, or to \"open\" to acknowledge intentional unauthenticated exposure (for example an ingress behind a VPN).\n" $p $p $p $p) }}
