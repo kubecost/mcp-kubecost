@@ -13,3 +13,14 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    ignore:
+      # The venv and UV_PYTHON are built for Python 3.13: take new digests, not a new Python.
+      - dependency-name: "hi/python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"

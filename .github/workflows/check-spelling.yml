@@ -35,7 +35,9 @@ jobs:
         with:
           repository: kubecost/github-actions
           path: ./github-actions
-          ref: main
+          # Pinned commit. To update, replace it with the output of:
+          #   gh api repos/kubecost/github-actions/commits/main --jq .sha
+          ref: f662faeb9f840d4ac1b3d132f03ef753447ffb34
           token: ${{ steps.generate-token.outputs.token }}
 
       - uses: ./github-actions/cspell-action

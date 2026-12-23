@@ -20,15 +20,18 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.13.17" # keep in step with the uv image in the Dockerfile
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      # - name: Install dependencies
-      #   run: uv sync --dev
+      # This job can push. uv (above), pre-commit (uv.lock) and the ruff hook (a commit in the
+      # pre-commit config) are pinned, so it does not pick up new releases of them on its own.
+      - name: Install dependencies
+        run: uv sync --frozen --extra dev --no-install-project
 
       - name: Run pre-commit fixers
         id: precommit
-        run: uvx pre-commit run --config .github/pre-commit-config-ci.yaml --all-files || true   # don't fail if fixes were made
+        run: uv run --no-sync pre-commit run --config .github/pre-commit-config-ci.yaml --all-files || true   # don't fail if fixes were made
 
       - name: Sort cspell words list
         run: |

@@ -29,8 +29,9 @@ The `require version label` check enforces this (Dependabot is exempt). It only 
    git switch -c backport-<n>-to-release-X.Y origin/release/X.Y
    git cherry-pick -x <sha>        # resolve, then git cherry-pick --continue
    ```
-5. Add the version's entry to `CHANGELOG.md` on `release/X.Y`, then dispatch the release pipeline from `release/X.Y` with `bump-level=patch` (run once with `dry-run=true` first).
-6. Forward-port the changelog section to `main` in a PR (`ci-only` if that is all it changes).
+5. Refresh the image digests. Dependabot updates only the default branch, so a `release/X.Y` branch keeps the digests it was cut with. On a branch off `release/X.Y`, run `uv run scripts/update_dependencies.py --only docker`, and merge any change through a PR into `release/X.Y`.
+6. Add the version's entry to `CHANGELOG.md` on `release/X.Y`, then dispatch the release pipeline from `release/X.Y` with `bump-level=patch` (run once with `dry-run=true` first).
+7. Forward-port the changelog section to `main` in a PR (`ci-only` if that is all it changes).
 
 ## Starting a maintained line
 
