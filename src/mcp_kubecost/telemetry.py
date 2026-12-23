@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -35,13 +34,16 @@ def _exporter(var: str) -> str:
 
 
 def _redact_endpoint(url: str) -> str:
-    """Strip userinfo so an OTLP URL with embedded credentials is safe to log."""
-    parts = urlsplit(url)
-    if not parts.username and not parts.password:
+    """Hide everything before the last ``@`` so embedded credentials are safe to log.
+
+    Deliberately not parsed as a URL: an unescaped ``/``, ``?`` or ``#`` in a password
+    moves the ``@`` out of the host part, where a parser raises or keeps the password.
+    """
+    _, at, after = url.rpartition("@")
+    if not at:
         return url
-    host = parts.hostname or ""
-    netloc = f"{host}:{parts.port}" if parts.port else host
-    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    scheme = next((s for s in ("http://", "https://", "grpc://") if url.lower().startswith(s)), "")
+    return url[: len(scheme)] + after
 
 
 def _quiet_sdk_loggers() -> None:

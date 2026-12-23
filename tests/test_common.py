@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,6 +13,7 @@ from mcp_kubecost.errors import ErrorCode, ToolError
 from mcp_kubecost.tools import _common
 from mcp_kubecost.tools._common import (
     ResolvedWindow,
+    _handle_call_failure,
     extract_list,
     format_tool_error,
     mcp_error_response_fields,
@@ -455,3 +457,12 @@ class TestToApiWindow:
         self._freeze(monkeypatch, datetime(2026, 8, 6, tzinfo=UTC))
         result = _common.to_api_window("LastMonth")
         assert result == "2026-07-01T00:00:00Z,2026-08-01T00:00:00Z"
+
+
+def test_failed_call_logs_the_status_but_no_url_or_body(caplog):
+    error = KubecostClientError(status_code=503, message="upstream body", url="http://kc/model/x", path="/model/x")
+    with caplog.at_level(logging.WARNING, logger="mcp_kubecost.tools._common"), pytest.raises(McpToolError):
+        _handle_call_failure(error, "/model/x")
+    assert "Kubecost API error at /model/x: HTTP 503" in caplog.text
+    assert "upstream body" not in caplog.text
+    assert "http://kc" not in caplog.text

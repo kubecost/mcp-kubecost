@@ -73,4 +73,14 @@ else:
         handlers=[logging.StreamHandler()],
     )
 
+
+def _quiet_http_client_logs(level: int) -> None:
+    """Keep per-request URL lines from the HTTP clients out of the logs unless debugging."""
+    client_level = logging.NOTSET if level <= logging.DEBUG else logging.WARNING
+    # httpx calls Kubecost; httpx2 is FastMCP's client for the identity provider.
+    for name in ("httpx", "httpx2"):
+        logging.getLogger(name).setLevel(client_level)
+
+
 _install_health_probe_log_filter()
+_quiet_http_client_logs(level)

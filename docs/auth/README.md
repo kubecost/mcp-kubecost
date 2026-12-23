@@ -73,6 +73,10 @@ A shared key is used for every caller who sends no `X-API-KEY` header. Under `no
 
 `REQUIRE_CLIENT_API_KEY=true` (Helm: `config.requireClientApiKey`) rejects HTTP requests that arrive without the header. The check runs **before** the environment fallback, so a configured `KUBECOST_API_KEY` does not satisfy it. STDIO is never gated.
 
+Over a plain `http` `KUBECOST_BASE_URL` the key is sent unencrypted. The server warns at startup when the host is not loopback and `KUBECOST_API_KEY` is set or a caller key is required (`REQUIRE_CLIENT_API_KEY=true` or `AUTH_MODE=api_key`). Use an https address where you can. The chart's in-cluster default is http: keeping that traffic inside the cluster and restricting it with a NetworkPolicy is a reasonable trade-off, though a NetworkPolicy does not encrypt.
+
+`KUBECOST_BASE_URL`, and `OIDC_ISSUER_URL` under `AUTH_MODE=oidc`, must not contain a user name or password (or any `@`); the server refuses to start. Basic auth to Kubecost, or to a proxy in front of it, is not supported.
+
 ## STDIO vs HTTP
 
 |                     | STDIO                  | HTTP                         |

@@ -434,6 +434,100 @@ class TestOidcAllowedClientRedirectUrisSetting:
             _load_settings(monkeypatch, OIDC_ALLOWED_CLIENT_REDIRECT_URIS=value)
 
 
+class TestUrlCredentials:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://user:s3cret@kubecost:9090",
+            "http://s3cret@kubecost:9090",
+            "user:s3cret@kubecost:9090",  # no scheme
+            "http:/user:s3cret@kubecost",  # malformed
+            "http://user:12/s3cret@kubecost",  # unescaped "/" in the password
+        ],
+    )
+    @pytest.mark.parametrize("name", ["KUBECOST_BASE_URL", "OIDC_ISSUER_URL"])
+    def test_refused_without_echoing_the_value(self, monkeypatch, name, url):
+        environment = {**TestAuthModeSetting._OIDC_BASE, name: url}
+        with pytest.raises(ConfigError, match=f"Invalid URL for {name}: remove the user name or password") as excinfo:
+            _load_settings(monkeypatch, **environment)
+        assert "s3cret" not in str(excinfo.value)
+        assert ("KUBECOST_API_KEY" in str(excinfo.value)) is (name == "KUBECOST_BASE_URL")
+
+    def test_unused_urls_are_masked_in_the_settings_dump(self, monkeypatch):
+        """Without AUTH_MODE=oidc these are not validated, so they load with credentials."""
+        dump = _load_settings(
+            monkeypatch,
+            AUTH_MODE="none",
+            OIDC_ISSUER_URL="https://user:s3cret@idp.example",
+            MCP_EXTERNAL_URL="https://user:s3cret@mcp.example",
+        ).to_loggable_dict()
+        assert (dump["oidc_issuer_url"], dump["external_url"]) == ("***", "***")
+        assert dump["kubecost_base_url"] == "http://localhost:9090"
+
+
+class TestHttpClientLogging:
+    """httpx logs every request URL at INFO, so its loggers stay quiet unless debugging."""
+
+    @pytest.mark.parametrize(
+        ("log_level", "expected"),
+        [("INFO", "WARNING WARNING"), ("ERROR", "WARNING WARNING"), ("DEBUG", "NOTSET NOTSET")],
+    )
+    def test_levels_set_on_import(self, log_level, expected):
+        program = textwrap.dedent("""
+            import logging
+            import mcp_kubecost.logging_fastmcp
+
+            print(*(logging.getLevelName(logging.getLogger(name).level) for name in ("httpx", "httpx2")))
+            """)
+        environment = {**os.environ, "FASTMCP_LOG_LEVEL": log_level}
+        result = subprocess.run(
+            [sys.executable, "-c", program], check=True, capture_output=True, text=True, env=environment
+        )
+        assert result.stdout.strip() == expected
+
+
+class TestPlainHttpKeyWarning:
+    """``create_server`` warns when a Kubecost key would cross the network unencrypted."""
+
+    def _warnings_from_startup(self, monkeypatch, caplog, base_url: str, **environment: str) -> str:
+        from mcp_kubecost.server import create_server
+
+        for name in ("AUTH_MODE", "KUBECOST_API_KEY", "REQUIRE_CLIENT_API_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("KUBECOST_BASE_URL", base_url)
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
+        get_settings.cache_clear()
+        # The first import of the server module starts one with the developer's own environment.
+        caplog.clear()
+        try:
+            with caplog.at_level(logging.WARNING, logger="mcp_kubecost.server"):
+                create_server("t")
+        finally:
+            get_settings.cache_clear()
+        return caplog.text
+
+    @pytest.mark.parametrize(
+        "environment",
+        [{"KUBECOST_API_KEY": "s3cret"}, {"REQUIRE_CLIENT_API_KEY": "true"}, {"AUTH_MODE": "api_key"}],
+    )
+    def test_warns_without_printing_the_key(self, monkeypatch, caplog, environment):
+        text = self._warnings_from_startup(monkeypatch, caplog, "http://kubecost:9090", **environment)
+        assert "KUBECOST_BASE_URL uses plain http" in text
+        assert "s3cret" not in text
+
+    @pytest.mark.parametrize(
+        "base_url",
+        ["https://kubecost:9090", "http://localhost:9090", "http://127.0.0.1:9090", "http://[::1]:9090"],
+    )
+    def test_silent_for_https_and_loopback(self, monkeypatch, caplog, base_url):
+        text = self._warnings_from_startup(monkeypatch, caplog, base_url, KUBECOST_API_KEY="s3cret")
+        assert "plain http" not in text
+
+    def test_silent_without_a_key(self, monkeypatch, caplog):
+        assert "plain http" not in self._warnings_from_startup(monkeypatch, caplog, "http://kubecost:9090")
+
+
 class TestOptionalBaseUrl:
     """KUBECOST_BASE_URL is optional so this server can be embedded as a library.
 

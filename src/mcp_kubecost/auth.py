@@ -43,6 +43,13 @@ def client_supplied_api_key() -> str | None:
     return (get_http_headers().get(CLIENT_API_KEY_HEADER) or "").strip() or None
 
 
+def _came_over_http() -> bool:
+    """Return True while serving an HTTP request, or a background task that came from one."""
+    # A task has no live request but carries its caller's headers. ``include_all``
+    # keeps the answer from depending on which headers that caller happened to send.
+    return bool(get_http_headers(include_all=True))
+
+
 def resolve_api_key() -> str | None:
     """Return the key to send to Kubecost, or None to call unauthenticated.
 
@@ -60,8 +67,10 @@ def resolve_api_key() -> str | None:
     settings = get_settings()
 
     # STDIO callers cannot send headers, so enforcing there would break the
-    # transport outright.
-    if settings.require_client_api_key and is_http_mode():
+    # transport outright. is_http_mode() guesses from argv and the environment and
+    # misses a server started from Python, which the request's headers catch. The guess
+    # stays so the check remains closed if a request context is ever missing.
+    if settings.require_client_api_key and (is_http_mode() or _came_over_http()):
         raise MissingClientApiKeyError(
             f"REQUIRE_CLIENT_API_KEY is enabled but the request did not include an {KUBECOST_API_KEY_HEADER} header."
         )

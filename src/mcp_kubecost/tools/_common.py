@@ -508,7 +508,7 @@ def summarize_exception(exc: Exception) -> dict[str, Any]:
 def _handle_call_failure(exc: Exception, path: str) -> NoReturn:
     if isinstance(exc, KubecostClientError):
         te = exc.to_tool_error()
-        logger.warning("Kubecost API error at %s: [%s]", path, te.code.value)
+        logger.warning("Kubecost API error at %s: HTTP %s [%s]", path, exc.status_code, te.code.value)
         raise McpToolError(format_tool_error(te)) from exc
     if isinstance(exc, MissingClientApiKeyError):
         logger.warning("Kubecost API call rejected: no client-supplied API key")

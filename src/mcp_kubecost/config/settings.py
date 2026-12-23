@@ -84,6 +84,10 @@ class Settings:
         ):
             if d.get(name) is not None:
                 d[name] = "***"
+        # These are validated only in oidc mode, so in another mode they can still hold credentials.
+        for name in ("oidc_issuer_url", "external_url"):
+            if "@" in (d.get(name) or ""):
+                d[name] = "***"
         # Serialize auth_mode as its string value for readability
         d["auth_mode"] = self.auth_mode.value
         return d
@@ -151,6 +155,18 @@ def _get_optional_url_env(name: str) -> str | None:
 
 def _validate_url(name: str, value: str) -> str:
     value = value.rstrip("/")
+    # Checked first so that no later message can echo a password. Any "@" counts: an
+    # unescaped "/", "?" or "#" in a password moves the "@" out of the host part.
+    if "@" in value:
+        hint = (
+            " Basic auth is not supported; a Kubecost API key belongs in KUBECOST_API_KEY."
+            if name == "KUBECOST_BASE_URL"
+            else ""
+        )
+        raise ConfigError(
+            f"Invalid URL for {name}: remove the user name or password from it. A URL containing '@' "
+            f"is refused because credentials in it would be written to the logs.{hint}"
+        )
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ConfigError(f"Invalid URL for {name}: {value!r} (expected http(s)://host[...])")

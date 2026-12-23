@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import threading
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -488,6 +490,48 @@ async def test_get_honors_http_date_retry_after(httpx_mock: HTTPXMock):
     sleep.assert_awaited_once()
     delay = sleep.await_args_list[0].args[0]
     assert 8.0 <= delay <= 10.0
+
+
+class _CookieSettingKubecost(BaseHTTPRequestHandler):
+    """Answers every GET with a session cookie for the caller's key, and records requests."""
+
+    received: list[tuple[str | None, str | None]] = []  # (X-API-KEY, Cookie)
+
+    def do_GET(self):
+        key = self.headers.get("X-API-KEY")
+        self.received.append((key, self.headers.get("Cookie")))
+        self.send_response(200)
+        self.send_header("Set-Cookie", f"session={key}; Path=/")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture
+def cookie_setting_kubecost():
+    """A real server on a free port, so httpx's own cookie handling runs."""
+    _CookieSettingKubecost.received = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _CookieSettingKubecost)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.asyncio
+async def test_no_cookie_is_shared_between_callers(cookie_setting_kubecost):
+    settings = _auth_settings(kubecost_base_url=cookie_setting_kubecost)
+    for key in ("alice", "bob", "alice"):
+        await _get_with({"x-api-key": key}, settings)
+
+    assert _CookieSettingKubecost.received == [("alice", None), ("bob", None), ("alice", None)]
 
 
 class TestResolveVerify:

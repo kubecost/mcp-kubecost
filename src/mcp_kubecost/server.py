@@ -12,6 +12,7 @@ from argparse import ArgumentParser
 from collections.abc import Callable
 from importlib.metadata import version as pkg_version
 from typing import Literal
+from urllib.parse import urlparse
 
 # Disable FastMCP banner before importing FastMCP
 os.environ["FASTMCP_SHOW_SERVER_BANNER"] = "false"
@@ -37,7 +38,12 @@ from mcp_kubecost.client import (  # noqa: E402
     require_direct_transport_config,
 )
 from mcp_kubecost.config.oidc import create_oidc_provider  # noqa: E402
-from mcp_kubecost.config.settings import AuthMode, apply_http_rich_logging, get_settings  # noqa: E402
+from mcp_kubecost.config.settings import (  # noqa: E402
+    AuthMode,
+    Settings,
+    apply_http_rich_logging,
+    get_settings,
+)
 from mcp_kubecost.errors import ConfigError  # noqa: E402
 from mcp_kubecost.middleware import ToolConcurrencyLimitMiddleware  # noqa: E402
 from mcp_kubecost.skills import register_all_skills  # noqa: E402
@@ -122,6 +128,16 @@ def _is_loopback_host(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _warn_if_key_sent_over_plain_http(settings: Settings) -> None:
+    """Warn when a Kubecost API key would cross the network unencrypted."""
+    url = urlparse(settings.kubecost_base_url or "")
+    sends_key = settings.KUBECOST_API_KEY is not None or settings.require_client_api_key
+    if url.scheme == "http" and sends_key and not _is_loopback_host(url.hostname or ""):
+        logger.warning(
+            "KUBECOST_BASE_URL uses plain http, so any Kubecost API key is sent unencrypted. Use an https address."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +299,7 @@ def create_server(server_name) -> FastMCP:
     # Build OIDC auth provider (None when OIDC is not enabled)
     auth = create_oidc_provider()
     settings = get_settings()
+    _warn_if_key_sent_over_plain_http(settings)
 
     # Create the MCP server instance
     mcp = KubecostMCP(

@@ -228,7 +228,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kubecostApiBaseUrl": { "type": "string", "pattern": "^https?://[^:/?#]+$" },
+        "kubecostApiBaseUrl": { "type": "string", "pattern": "^https?://[^:/?#@]+$" },
         "kubecostApiPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "kubecostApiBasePath": { "type": "string", "pattern": "^/" },
         "kubecostApiKey": {
