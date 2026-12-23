@@ -68,6 +68,9 @@ _ENTRA_AUTHORITIES = frozenset(
 # Path segments that cannot be an Entra tenant ID (GUID, domain, or multi-tenant keyword).
 _ENTRA_NON_TENANT_SEGMENTS = frozenset({".well-known", "v2.0", "discovery", "oauth2"})
 
+# Entra authorities that sign in accounts from outside any one tenant.
+_ENTRA_MULTI_TENANT_SEGMENTS = frozenset({"common", "organizations", "consumers"})
+
 # Per-request: True when the current verification token is the OIDC id_token.
 _verify_id_token: ContextVar[bool] = ContextVar("oidc_verify_id_token", default=False)
 
@@ -90,6 +93,17 @@ def _parse_entra_issuer(issuer_url: str) -> tuple[str, str] | None:
             f"(for example: https://{host}/<tenant-id>/v2.0/.well-known/openid-configuration)"
         )
     return host, segments[0]
+
+
+def _warn_if_multi_tenant(tenant_id: str) -> None:
+    """Warn when the issuer admits accounts from outside one tenant; nothing here narrows them."""
+    if tenant_id.lower() in _ENTRA_MULTI_TENANT_SEGMENTS:
+        logger.warning(
+            "OIDC_ISSUER_URL uses the multi-tenant Entra authority %r: any account it covers can sign in "
+            "and call every tool. To restrict access, use a single-tenant issuer (your tenant ID) and set "
+            "'Assignment required' on the enterprise application.",
+            tenant_id,
+        )
 
 
 def _parse_entra_scopes(
@@ -193,11 +207,14 @@ class KubecostProxyMixin(OAuthProxy):
         *,
         dcr_client_id_key: str,
         storage_dir: Path,
+        state_store: FileTreeStore,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._dcr_client_id_key: bytes = dcr_client_id_key.encode()
         self._storage_dir = storage_dir
+        # The unwrapped store under ``client_storage``; the server culls it (see oauth_state).
+        self.state_store = state_store
 
     def _derive_client_id(self, client_info: OAuthClientInformationFull) -> str:
         """Return a stable client_id for a registration: same metadata, same id.
@@ -392,9 +409,12 @@ class AdaptiveOidcProxy(KubecostProxyMixin, OIDCProxy):
         *,
         dcr_client_id_key: str,
         storage_dir: Path,
+        state_store: FileTreeStore,
         **kwargs: Any,
     ) -> None:
-        super().__init__(dcr_client_id_key=dcr_client_id_key, storage_dir=storage_dir, **kwargs)
+        super().__init__(
+            dcr_client_id_key=dcr_client_id_key, storage_dir=storage_dir, state_store=state_store, **kwargs
+        )
         self._logged_opaque: bool = False
         self._install_adaptive_verifier()
 
@@ -553,6 +573,7 @@ def create_oidc_provider(settings: Settings | None = None) -> OAuthProxy | None:
         )
         if entra_target is not None:
             base_authority, tenant_id = entra_target
+            _warn_if_multi_tenant(tenant_id)
             required_scopes, oidc_scopes, identifier_uri = _parse_entra_scopes(
                 settings.oidc_required_scopes,
                 audience=settings.oidc_audience,
@@ -589,6 +610,7 @@ def create_oidc_provider(settings: Settings | None = None) -> OAuthProxy | None:
                 require_authorization_consent="remember",
                 dcr_client_id_key=settings.oidc_storage_encryption_key,
                 storage_dir=storage_dir,
+                state_store=file_store,
             )
         return AdaptiveOidcProxy(
             config_url=settings.oidc_issuer_url,
@@ -605,6 +627,7 @@ def create_oidc_provider(settings: Settings | None = None) -> OAuthProxy | None:
             require_authorization_consent="remember",
             dcr_client_id_key=settings.oidc_storage_encryption_key,
             storage_dir=storage_dir,
+            state_store=file_store,
         )
     except ConfigError:
         raise

@@ -7,9 +7,7 @@ import json
 import logging
 import os
 import sys
-import time
 from argparse import ArgumentParser
-from collections.abc import Callable
 from importlib.metadata import version as pkg_version
 from typing import Literal
 
@@ -36,10 +34,12 @@ from mcp_kubecost.client import (  # noqa: E402
     kubecost_client_lifespan,
     require_direct_transport_config,
 )
-from mcp_kubecost.config.oidc import create_oidc_provider  # noqa: E402
+from mcp_kubecost.config.oidc import KubecostProxyMixin, create_oidc_provider  # noqa: E402
 from mcp_kubecost.config.settings import AuthMode, apply_http_rich_logging, get_settings  # noqa: E402
 from mcp_kubecost.errors import ConfigError  # noqa: E402
 from mcp_kubecost.middleware import ToolConcurrencyLimitMiddleware  # noqa: E402
+from mcp_kubecost.oauth_limits import OAuthLimitMiddleware  # noqa: E402
+from mcp_kubecost.oauth_state import with_state_cleanup  # noqa: E402
 from mcp_kubecost.skills import register_all_skills  # noqa: E402
 from mcp_kubecost.telemetry import log_telemetry_status  # noqa: E402
 from mcp_kubecost.tools.kubecost_tools import register_kubecost_tools  # noqa: E402
@@ -124,98 +124,6 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-# ---------------------------------------------------------------------------
-# DCR rate-limiting ASGI middleware
-# ---------------------------------------------------------------------------
-# The FastMCP RateLimitingMiddleware added in create_server() is MCP-message
-# middleware and never sees plain HTTP OAuth routes such as
-# POST /oauth/mcp/register. Registration is unauthenticated and writes one
-# encrypted file per unique metadata set to OIDC_STORAGE_PATH, so without a
-# limit a single caller can fill the storage volume.
-#
-# One process-wide bucket bounds registration throughput without tracking client IPs.
-# This slows storage abuse; it does not bound cumulative storage growth.
-_DCR_GLOBAL_PER_MINUTE = 120
-_DCR_GLOBAL_BURST = 60
-_DCR_REGISTER_PATH = "/oauth/mcp/register"
-
-
-class _TokenBucket:
-    """Token bucket with fractional refill. ``tokens`` starts full."""
-
-    __slots__ = ("capacity", "last", "rate", "tokens")
-
-    def __init__(self, *, per_minute: float, burst: int, now: float) -> None:
-        self.rate = per_minute / 60.0
-        self.capacity = float(burst)
-        self.tokens = float(burst)
-        self.last = now
-
-    def refill(self, now: float) -> None:
-        self.tokens = min(self.capacity, self.tokens + (now - self.last) * self.rate)
-        self.last = now
-
-    def consume(self) -> None:
-        self.tokens -= 1.0
-
-
-class _DcrRateLimiter:
-    """One process-wide token bucket for POST /oauth/mcp/register."""
-
-    def __init__(
-        self,
-        *,
-        global_per_minute: float = _DCR_GLOBAL_PER_MINUTE,
-        global_burst: int = _DCR_GLOBAL_BURST,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._clock = clock
-        self._global = _TokenBucket(per_minute=global_per_minute, burst=global_burst, now=clock())
-
-    def allow(self) -> bool:
-        self._global.refill(self._clock())
-        if self._global.tokens < 1.0:
-            return False
-        self._global.consume()
-        return True
-
-
-_dcr_limiter = _DcrRateLimiter()
-
-_DCR_429_BODY = json.dumps(
-    {
-        "error": "rate_limited",
-        "error_description": "Too many client registration requests; retry after 60 seconds",
-    }
-).encode()
-
-
-class _DcrRateLimitMiddleware:
-    """ASGI middleware that rate-limits POST /oauth/mcp/register per server process."""
-
-    def __init__(self, app, limiter: _DcrRateLimiter | None = None) -> None:
-        self._app = app
-        self._limiter = limiter or _dcr_limiter
-
-    async def __call__(self, scope, receive, send) -> None:
-        if scope.get("type") == "http" and scope.get("method") == "POST" and scope.get("path") == _DCR_REGISTER_PATH:
-            if not self._limiter.allow():
-                logger.warning("Rate-limited POST %s", _DCR_REGISTER_PATH)
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": 429,
-                        "headers": [
-                            (b"content-type", b"application/json"),
-                            (b"retry-after", b"60"),
-                        ],
-                    }
-                )
-                await send({"type": "http.response.body", "body": _DCR_429_BODY, "more_body": False})
-                return
-        await self._app(scope, receive, send)
-
-
 class KubecostMCP(FastMCP):
     """FastMCP that applies browser CORS to the whole HTTP app and warns on exposure.
 
@@ -239,7 +147,7 @@ class KubecostMCP(FastMCP):
         # ``is True``: "auto" is truthy but does not reject foreign origins on every bind.
         extra: list[Middleware] = [_browser_cors(allow_any_origin=self.auth is not None or guard is True)]
         if get_settings().auth_mode == AuthMode.OIDC:
-            extra.append(Middleware(_DcrRateLimitMiddleware))
+            extra.append(Middleware(OAuthLimitMiddleware))
         return super().http_app(
             *args,
             middleware=[*extra, *(middleware or [])],
@@ -284,6 +192,10 @@ def create_server(server_name) -> FastMCP:
     auth = create_oidc_provider()
     settings = get_settings()
 
+    lifespan = kubecost_client_lifespan
+    if isinstance(auth, KubecostProxyMixin):  # OIDC mode: sign-in state is on disk
+        lifespan = with_state_cleanup(lifespan, auth.state_store)
+
     # Create the MCP server instance
     mcp = KubecostMCP(
         name=server_name,
@@ -292,7 +204,7 @@ def create_server(server_name) -> FastMCP:
         on_duplicate="error",
         strict_input_validation=True,
         auth=auth,
-        lifespan=kubecost_client_lifespan,
+        lifespan=lifespan,
         # FastMCP reads these off the server instance when it renders the OAuth
         # consent screen: the icon becomes the page logo and the name becomes a
         # link to the website. See mcp_kubecost.branding for the rest of the theme.

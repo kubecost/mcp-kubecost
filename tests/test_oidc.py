@@ -1120,6 +1120,17 @@ class TestKubecostEntraProvider:
             "openid",
         ]
 
+    @pytest.mark.parametrize(
+        ("tenant", "warnings"),
+        [("common", 1), ("organizations", 1), ("consumers", 1), ("Common", 1), (_ENTRA_TENANT, 0)],
+    )
+    def test_warns_once_when_the_authority_is_multi_tenant(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, tenant: str, warnings: int
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="mcp_kubecost.config.oidc"):
+            _real_entra_proxy(tmp_path, oidc_issuer_url=f"https://login.microsoftonline.com/{tenant}/v2.0")
+        assert caplog.text.count("multi-tenant Entra authority") == warnings
+
     def test_warns_only_on_unmatched_audience(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING, logger="mcp_kubecost.config.oidc"):
             _real_entra_proxy(tmp_path, oidc_audience=_ENTRA_CLIENT_ID)

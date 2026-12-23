@@ -50,6 +50,8 @@ on ephemeral generated keys.
 
 When `AUTH_MODE=oidc`, the server builds a FastMCP [`OIDCProxy`](https://gofastmcp.com/servers/auth/oidc-proxy). MCP clients speak the MCP OAuth spec to **this server**. This server then talks to the upstream identity provider.
 
+**Limit who can sign in at your identity provider.** The server does not filter by user or group, so any account the provider accepts for this client can call the tools, using the shared Kubecost key if one is set. See [Who can sign in](auth-technical.md#who-can-sign-in).
+
 For full detail — redirect path configuration, Microsoft Entra ID setup, DCR idempotency, shared Kubecost frontend hostname (nginx configuration), the full environment variable table, and Helm install examples — see [auth-technical.md](auth-technical.md#protecting-the-mcp-http-endpoint-oidc).
 
 Sharing an OIDC client with the Kubecost UI is possible but not recommended: see [oidc-client-sharing.md](oidc-client-sharing.md) for the trade-offs.

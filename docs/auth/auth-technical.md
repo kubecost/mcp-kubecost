@@ -45,6 +45,13 @@ Do not register MCP-client callbacks such as loopback, Claude, or ChatGPT URLs a
 
 FastMCP stores registrations, grants, and tokens through an encrypted FileTreeStore. Keep `OIDC_JWT_SIGNING_KEY` and `OIDC_STORAGE_ENCRYPTION_KEY` stable in production. The Helm chart automatically creates a single-writer PVC in OIDC mode unless persistence is explicitly disabled.
 
+#### Who can sign in
+
+The server does not filter by user or group, so the identity provider decides who gets in: any account it accepts for this client can call the tools, and with a shared Kubecost key they all use that key.
+
+- **Microsoft Entra ID:** put your tenant ID in `OIDC_ISSUER_URL`, and on the app's **Enterprise application** set **Assignment required** to **Yes** and assign the users or groups. A `common`, `organizations` or `consumers` issuer accepts accounts from outside your tenant, and the server warns about it at startup.
+- **Google:** unless the app's audience is **Internal**, any Google account can sign in.
+
 #### Microsoft Entra ID
 
 When `OIDC_ISSUER_URL` uses a Microsoft Entra ID authority (`login.microsoftonline.com`, `login.microsoftonline.us`, or `login.partner.microsoftonline.cn`), the server automatically switches from FastMCP's generic `OIDCProxy` to FastMCP's `AzureProvider`. No extra provider flag is needed.
@@ -86,7 +93,7 @@ Notes for Entra ID:
 MCP clients use one of three registration paths, tried in priority order:
 
 1. **Pre-registration** — The client already holds credentials issued out of band and skips registration. Under this proxy the only such path is a client that presents the upstream OAuth app's own `client_id` directly; FastMCP synthesizes a client record for it on the fly. There is no operator-facing way to seed other pre-registered clients.
-2. **CIMD — Client ID Metadata Document** — The client presents an `https://` URL as its `client_id`. FastMCP fetches the CIMD document from that URL, validates `redirect_uris`, and stores the resolved client in the same encrypted FileTreeStore DCR uses, refreshing it on later requests according to the document's HTTP cache headers.
+2. **CIMD — Client ID Metadata Document** — The client presents an `https://` URL as its `client_id`. FastMCP fetches the CIMD document from that URL, validates `redirect_uris`, and keeps the resolved client in memory, not in the file store, refreshing it on later requests according to the document's HTTP cache headers.
 3. **DCR — Dynamic Client Registration, RFC 7591** — The client sends a `POST /oauth/mcp/register` request. The server derives a deterministic `client_id` from the registration metadata (see below), writes an encrypted file to `OIDC_STORAGE_PATH`, and returns 201. This path is deprecated in the spec but supported for clients that do not yet implement CIMD.
 
 Which path a given MCP client takes is decided by the client. Check the server logs during a live handshake rather than assuming; `Client registered with redirect_uri` marks DCR, and a `client_id` that is an `https://` URL marks CIMD.
@@ -111,9 +118,11 @@ The DCR path derives a stable `client_id` from an HMAC of the registration metad
 - A key rotation changes every derived ID. Clients using stored sessions must re-register.
 - CIMD clients never pass through this path; their `client_id` is the metadata document URL.
 
-Client files, DCR and CIMD alike, accumulate in `OIDC_STORAGE_PATH` for as long as the same encryption key is in use. FastMCP does not expire them automatically. With a stable key, each distinct registration can add storage; rate limiting slows abuse but does not cap total disk usage. Monitor volume capacity. If you redeploy with an ephemeral key (no `OIDC_STORAGE_ENCRYPTION_KEY` set), the directory is wiped at startup automatically.
+Client registrations in `OIDC_STORAGE_PATH` never expire: they accumulate for as long as the same encryption key is in use. With a stable key, each distinct registration can add storage; rate limiting slows abuse but does not cap total disk usage. Monitor volume capacity. If you redeploy with an ephemeral key (no `OIDC_STORAGE_ENCRYPTION_KEY` set), the directory is wiped at startup automatically.
 
-`POST /oauth/mcp/register` is unauthenticated, so one process-wide token bucket limits it to 120 requests per minute (burst 60). All clients share this budget regardless of source IP or forwarded headers. Excess requests receive `429` with `Retry-After: 60`. The normal single-process pod has one bucket; additional processes or replicas have independent budgets. This limits throughput, not cumulative storage growth or per-client fairness. NetworkPolicy cannot replace this HTTP limit.
+`/oauth/mcp/register`, `/oauth/mcp/authorize` and the consent page write state before anyone has signed in, so each has its own process-wide token bucket of 120 requests per minute (burst 60). All clients share each budget regardless of source IP or forwarded headers. Excess requests receive `429` with `Retry-After: 60`. The normal single-process pod has one set of buckets; additional processes or replicas have independent budgets. On the same routes a request body over 16 KiB gets `413` and a query string over 8 KiB gets `414`, before it counts against a budget. These limits bound how fast storage fills, not how full it can get, and give no per-client fairness: a flood blocks new sign-ins while it lasts, while clients that are already signed in are unaffected. NetworkPolicy cannot replace these HTTP limits.
+
+Sign-in state that expires (transactions, consent tokens, codes and tokens) is deleted at startup and then every 15 minutes. Each token refresh also leaves a record, kept for the lifetime of the refresh token.
 
 The chart disables forwarded-header trust by default (`FORWARDED_ALLOW_IPS=""`). Optional `config.forwardedAllowIps` controls uvicorn's interpretation of forwarded client addresses and schemes; it neither authorizes clients nor changes registration budgets. Trust only proxies that overwrite client-supplied headers.
 
@@ -290,9 +299,9 @@ Confirm the PVC is Bound and the pod security context retains an appropriate wri
 
 Use `/health`, not `/mcp`.
 
-**Clients receive `429` from `/oauth/mcp/register` after a restart**
+**Sign-in or registration fails with `429`**
 
-Registration shares one process-wide budget; honor `Retry-After: 60` after HTTP 429. Proxy-header trust does not change the budget. Set a stable `OIDC_STORAGE_ENCRYPTION_KEY` to preserve registrations across restarts.
+Registration, authorize and the consent page each have one budget shared by all clients; honor `Retry-After: 60`. A flood blocks new sign-ins while it lasts; clients that are already signed in are unaffected. Proxy-header trust does not change the budgets. If this follows a restart, many clients are registering again: set a stable `OIDC_STORAGE_ENCRYPTION_KEY` to preserve registrations.
 
 **OIDC initialization reports HTML discovery metadata**
 

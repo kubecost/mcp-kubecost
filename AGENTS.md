@@ -45,6 +45,8 @@ Run `ruff format`, `ruff check --fix`, and `pyrefly check` after every Python ed
 | HTTP client / auth | [`src/mcp_kubecost/client.py`](src/mcp_kubecost/client.py) |
 | HTTP custom routes (`/health`, `/version`, `/favicon.ico`) | [`server.py`](src/mcp_kubecost/server.py) |
 | OAuth consent / error page look and feel | [`src/mcp_kubecost/branding.py`](src/mcp_kubecost/branding.py) |
+| Size and rate limits on the OAuth routes | [`src/mcp_kubecost/oauth_limits.py`](src/mcp_kubecost/oauth_limits.py) |
+| Clean-up of expired OAuth sign-in state | [`src/mcp_kubecost/oauth_state.py`](src/mcp_kubecost/oauth_state.py) |
 | Env-backed settings | [`src/mcp_kubecost/config/settings.py`](src/mcp_kubecost/config/settings.py) |
 | FastMCP run configs (stdio / HTTP / public demo client) | [`fastmcp.json`](fastmcp.json) (stdio), [`config/`](config/) (HTTP + public demo) |
 
