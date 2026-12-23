@@ -86,14 +86,14 @@ Local HTTP: `uv run fastmcp run config/fastmcp-http.json` or `just serve` (port 
 
 The container image (`mcp-kubecost-http`) listens on `0.0.0.0` inside the container. `just docker-build-run` publishes it on `127.0.0.1` only and runs it with the strict guard (`FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true`). Without a login, a container published on the network answers anyone who can reach it, and only a login stops direct callers. `api_key` only requires that a key is present; Kubecost decides whether it is valid.
 
-The Host/Origin guard protects against web pages only: it checks the `Host` and `Origin` headers, and a client that is not a browser can send any value. The container's default, `auto`, leaves two browser cases open, including when the port is published on `127.0.0.1` only:
+The Host/Origin guard protects against web pages only: it checks the `Host` and `Origin` headers, and a client that is not a browser can send any value. The container's default, `auto`, with no origins listed, leaves two browser cases open, including when the port is published on `127.0.0.1` only:
 
 - A foreign page that reaches it by a name or address other than a loopback one (`localhost`, `127.0.0.1`, `::1`) can send requests but cannot read the answers.
 - With DNS rebinding, a page can read the answers.
 
 An OIDC login or the strict guard (`FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true` with allowlists, the chart's default) closes both. With `api_key`, a rebinding page can send any string as the key, so it gets Kubecost data unless Kubecost rejects that key. By default the local command, bound to `127.0.0.1`, refuses both cases.
 
-Without OIDC or the strict guard, only pages from loopback origins get CORS access.
+Without OIDC, only pages from loopback origins get CORS access, unless the guard checks every `Origin`: the strict guard, or `auto` with `FASTMCP_HTTP_ALLOWED_ORIGINS` set. A listed site can then read the answers. With origins listed, a loopback page that reaches the server by a non-loopback host name must be on the list. With `auto` and no `FASTMCP_HTTP_ALLOWED_HOSTS`, so must a same-origin page.
 
 ## Related docs
 
