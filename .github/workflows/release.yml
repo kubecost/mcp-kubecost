@@ -402,8 +402,26 @@ jobs:
             echo "Did not bump versions, create a GitHub Release, push to ICR or public ECR, or update Helm."
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Signs the image that publish-image pushed. A job of its own, so that the build holds no
+  # signing permissions and "Re-run failed jobs" signs the same digest without rebuilding.
+  # Every job that promotes the image needs this one. The GitHub Release already exists by
+  # now; see docs/development/release.md if this fails.
+  attest-image:
+    needs: [publish-image]
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry-run
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write     # sign through Sigstore
+      attestations: write # store the attestation on this repository
+    steps:
+      - name: Attest image provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: icr.io/kubecost/mcp-kubecost
+          subject-digest: ${{ needs.publish-image.outputs.index_digest }}
+
   update-helm-index:
-    needs: [build, publish-image]
+    needs: [build, publish-image, attest-image]
     if: github.event_name == 'workflow_dispatch' && !inputs.dry-run
     runs-on: ubuntu-latest
     steps:
@@ -454,7 +472,7 @@ jobs:
   # the version just published. Runs only for real (non-prerelease) dispatches,
   # after the chart is downloadable from the Helm index.
   update-parent-chart:
-    needs: [check-release-ref, build, publish-image, update-helm-index]
+    needs: [check-release-ref, build, publish-image, attest-image, update-helm-index]
     # A release/X.Y backport only opens a parent PR when `parent-branch` names
     # something other than develop, which already pins a newer line.
     if: >-
@@ -805,13 +823,14 @@ jobs:
   # repo:kubecost/mcp-kubecost:*, and public.ecr.aws/kubecost/mcp-kubecost must
   # already exist.
   publish-public-ecr:
-    needs: [build, publish-image, update-helm-index, update-parent-chart]
+    needs: [build, publish-image, attest-image, update-helm-index, update-parent-chart]
     if: >-
       always() &&
       github.event_name == 'workflow_dispatch' &&
       !inputs.dry-run &&
       needs.build.result == 'success' &&
       needs.publish-image.result == 'success' &&
+      needs.attest-image.result == 'success' &&
       needs.update-helm-index.result == 'success' &&
       (needs.update-parent-chart.result == 'success' || needs.update-parent-chart.result == 'skipped')
     runs-on: ubuntu-latest
@@ -878,7 +897,7 @@ jobs:
   # Apptio-PNE/kubecost-deploy. Fire-and-forget: the copy and its Twistlock scan run
   # there. set_latest stays off, so Harbor's latest is never moved by a release.
   publish-harbor:
-    needs: [build, publish-image]
+    needs: [build, publish-image, attest-image]
     if: github.event_name == 'workflow_dispatch' && !inputs.dry-run
     runs-on: ubuntu-latest
     permissions: {}     # uses a GitHub App token, not GITHUB_TOKEN
@@ -919,7 +938,7 @@ jobs:
   #
   # Tell integration-ci-cd once the versioned image is in ICR.
   notify-integration-ci-cd:
-    needs: [build, check-release-ref, publish-image]
+    needs: [build, check-release-ref, publish-image, attest-image]
     # A backport tag must not look like the newest release downstream.
     if: ${{ !inputs.dry-run && needs.check-release-ref.outputs.is_backport != 'true' }}
     uses: ./.github/workflows/integrations-ci-cd-kicker.yaml
