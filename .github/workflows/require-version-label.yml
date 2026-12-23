@@ -22,9 +22,9 @@ concurrency:
 
 jobs:
   require-version-label:
-    # Dependabot cannot know the current line (a label in dependabot.yml would
+    # Dependabot and Mend cannot know the current line (a label in their config would
     # go stale at every minor bump). A skipped job satisfies a required check.
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.user.login != 'ibm-mend-app[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Check labels
