@@ -80,14 +80,16 @@ _SERVER_INSTRUCTIONS = (
 #
 # - With a FastMCP auth provider (OIDC), any origin. The caller has to present a
 #   bearer token in the header, which a foreign page does not have.
-# - With the strict Host/Origin guard (``True``), any origin. The guard rejects
-#   an unlisted origin before CORS is reached.
+# - With the strict Host/Origin guard (``True``), or ``"auto"`` with allowed
+#   origins listed, any origin. The guard checks every Origin and rejects an
+#   unlisted foreign one before CORS is reached.
 # - Otherwise, loopback origins only. Without a login, being able to reach the
 #   server is the only authority there is, and a page on any site can reach it
 #   through the visitor's browser, so a foreign page must not read the answers.
-#   ``api_key`` is in this group: it sets no auth provider, and ``X-API-KEY`` is
-#   not in ``allow_headers``, so cross-origin browser clients could not send it
-#   anyway.
+#
+# ``api_key`` sets no auth provider, so it follows the guard rules above.
+# ``X-API-KEY`` is not in ``allow_headers``, so cross-origin browser clients
+# cannot send it either way.
 #
 # `www-authenticate` is exposed because that is where the client reads the
 # `resource_metadata` URL that starts OAuth discovery.
@@ -231,19 +233,24 @@ class KubecostMCP(FastMCP):
         *args,
         middleware: list[Middleware] | None = None,
         host_origin_protection: bool | Literal["auto"] | None = None,
+        allowed_origins: list[str] | None = None,
         **kwargs,
     ):
         guard = host_origin_protection
         if guard is None:
             guard = fastmcp.settings.http_host_origin_protection
-        # ``is True``: "auto" is truthy but does not reject foreign origins on every bind.
-        extra: list[Middleware] = [_browser_cors(allow_any_origin=self.auth is not None or guard is True)]
+        listed = allowed_origins if allowed_origins is not None else fastmcp.settings.http_allowed_origins
+        # In both cases the guard checks every Origin before CORS is reached. An empty
+        # list counts; ``is True`` because "auto" is truthy and alone checks only some.
+        guard_checks_origin = guard is True or (guard == "auto" and listed is not None)
+        extra: list[Middleware] = [_browser_cors(allow_any_origin=self.auth is not None or guard_checks_origin)]
         if get_settings().auth_mode == AuthMode.OIDC:
             extra.append(Middleware(_DcrRateLimitMiddleware))
         return super().http_app(
             *args,
             middleware=[*extra, *(middleware or [])],
             host_origin_protection=host_origin_protection,
+            allowed_origins=allowed_origins,
             **kwargs,
         )
 

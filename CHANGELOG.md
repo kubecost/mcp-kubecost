@@ -79,7 +79,7 @@ Package, Helm chart, and git tags currently use **0.17.1** (`v0.17.1`); 0.17.0 i
 - The local HTTP command (`fastmcp run config/fastmcp-http.json`, `just serve`) now listens on `127.0.0.1` and no longer accepts connections from other machines.
   - To restore that, add `--host 0.0.0.0` to the `fastmcp run` command (`just serve` takes no arguments), together with a login (`AUTH_MODE=oidc` or `api_key`).
   - The container image still listens on all interfaces, with FastMCP's Host/Origin guard now defaulting to `auto`. `just docker-build-run` publishes on `127.0.0.1` only and uses the strict guard (`FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true`).
-  - Without OIDC or the strict guard, only pages from loopback origins get CORS access.
+  - Without OIDC, only pages from loopback origins get CORS access, unless the guard checks every `Origin`: the strict guard, or `auto` with `FASTMCP_HTTP_ALLOWED_ORIGINS` set. A listed site can then read responses. With origins listed, a loopback page that reaches the server by a non-loopback host name must be on the list. With `auto` and no `FASTMCP_HTTP_ALLOWED_HOSTS`, so must a same-origin page.
   - With `auto`, a proxy on the same host that rewrites `Host` to localhost makes the server refuse the site's own public origin with 403: forward the public `Host`, or list the origin in `FASTMCP_HTTP_ALLOWED_ORIGINS`.
 
 ### Fixed

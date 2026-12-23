@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+from typing import Literal
 from unittest.mock import MagicMock
 
 import fastmcp
@@ -214,10 +215,10 @@ _FOREIGN_ORIGIN = "http://evil.example"
 _LOOPBACK_ORIGIN = "http://localhost:6274"
 
 
-async def _allowed_origins(app, origin: str) -> tuple[str | None, str | None]:
+async def _allowed_origins(app, origin: str, base_url: str = "http://test") -> tuple[str | None, str | None]:
     """``access-control-allow-origin`` on a preflight and on an actual request."""
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
         preflight = await client.options("/mcp", headers={"Origin": origin, "Access-Control-Request-Method": "POST"})
         # /version needs no MCP session or lifespan, and passes through the same CORS layer.
         actual = await client.get("/version", headers={"Origin": origin})
@@ -237,11 +238,12 @@ def _open_server() -> KubecostMCP:
 
 
 class TestBrowserCorsWithoutLogin:
-    """With no login, only the strict guard may hand out ``*``."""
+    """Without a login or listed origins, only the strict guard may hand out ``*``."""
 
     @pytest.fixture(autouse=True)
     def _guard_setting_unset(self, monkeypatch):
         monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", None)
+        monkeypatch.setattr(fastmcp.settings, "http_allowed_origins", None)
 
     async def test_foreign_origin_gets_nothing(self):
         assert await _allowed_origins(_open_server().http_app(), _FOREIGN_ORIGIN) == (None, None)
@@ -389,3 +391,103 @@ class TestExposureWarning:
 
         assert len(messages) == 1
         assert recorded == [((False, "http", "0.0.0.0", 3999), {"path": "/mcp"})]
+
+
+_LISTED_ORIGIN = "https://app.example.com"
+_READS = ("*", "*")
+_NO_ACCESS = (None, None)
+
+
+class TestBrowserCorsListedOrigins:
+    """With ``auto`` and a list, the guard checks every Origin, so CORS may answer ``*``."""
+
+    @pytest.fixture(autouse=True)
+    def _settings_unset(self, monkeypatch):
+        monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", None)
+        monkeypatch.setattr(fastmcp.settings, "http_allowed_origins", None)
+
+    @staticmethod
+    def _app(allowed_origins: list[str] | None = None, host_origin_protection: bool | Literal["auto"] | None = "auto"):
+        return _open_server().http_app(allowed_origins=allowed_origins, host_origin_protection=host_origin_protection)
+
+    async def test_listed_by_argument(self):
+        app = self._app(allowed_origins=[_LISTED_ORIGIN])
+
+        assert await _allowed_origins(app, _LISTED_ORIGIN) == _READS
+
+    async def test_listed_by_setting(self, monkeypatch):
+        monkeypatch.setattr(fastmcp.settings, "http_allowed_origins", [_LISTED_ORIGIN])
+
+        assert await _allowed_origins(self._app(), _LISTED_ORIGIN) == _READS
+
+    async def test_argument_beats_the_setting(self, monkeypatch):
+        monkeypatch.setattr(fastmcp.settings, "http_allowed_origins", ["https://setting.example"])
+        app = self._app(allowed_origins=[_LISTED_ORIGIN])
+
+        assert await _allowed_origins(app, "https://setting.example") == _NO_ACCESS
+
+    @pytest.mark.parametrize(
+        "origin",
+        [_FOREIGN_ORIGIN, "https://app.example.com.evil.test", "https://evilexample.com", "null"],
+    )
+    async def test_unlisted_origin_is_refused(self, origin):
+        app = self._app(allowed_origins=["https://*.example.com"])
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/version", headers={"Origin": origin})
+
+        assert response.status_code == 403
+        assert await _allowed_origins(app, origin) == _NO_ACCESS
+
+    async def test_empty_list_counts_as_a_list(self):
+        app = self._app(allowed_origins=[])
+
+        assert await _allowed_origins(app, _LOOPBACK_ORIGIN, "http://127.0.0.1:3030") == _READS
+        assert await _allowed_origins(app, _FOREIGN_ORIGIN) == _NO_ACCESS
+
+    async def test_listing_refuses_an_unlisted_loopback_page_on_another_name(self):
+        app = self._app(allowed_origins=[_LISTED_ORIGIN])
+
+        assert await _allowed_origins(app, _LOOPBACK_ORIGIN) == _NO_ACCESS
+
+    @pytest.mark.parametrize("guard", [False, None])
+    async def test_guard_off_stays_loopback_only(self, guard):
+        app = self._app(host_origin_protection=guard, allowed_origins=[_LISTED_ORIGIN])
+
+        assert await _allowed_origins(app, _LISTED_ORIGIN) == _NO_ACCESS
+        assert await _allowed_origins(app, _LOOPBACK_ORIGIN) == (_LOOPBACK_ORIGIN, _LOOPBACK_ORIGIN)
+
+    @pytest.mark.parametrize("base_url", ["http://lan-name:3030", "http://127.0.0.1:3030"])
+    async def test_only_listed_foreign_origins_can_read(self, base_url):
+        """Protects the ``*`` answer if FastMCP changes its guard.
+
+        CORS does not filter here: it relies on the guard refusing every unlisted
+        foreign origin. If a FastMCP upgrade fails this test, foreign pages can
+        read responses; fix CORS, do not relax the assertion.
+        """
+        listed = [
+            "https://app.example.com",
+            "https://a.corp.example",
+            "https://ports.example",
+            "https://ports.example:8443",
+        ]
+        unlisted = [
+            "https://app.example.com:8443",
+            "http://app.example.com",
+            "https://app.example.com.evil.test",
+            "https://a.corp.example.evil.test",
+            "https://evilcorp.example",
+            "http://evil.example",
+            "http://evil.example:3030",
+            "http://lan-name.evil.test:3030",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "null",
+        ]
+        app = self._app(
+            allowed_origins=["https://app.example.com:443", "https://*.corp.example", "https://ports.example:*"]
+        )
+
+        readable = [o for o in listed + unlisted if await _allowed_origins(app, o, base_url) != _NO_ACCESS]
+
+        assert readable == listed
