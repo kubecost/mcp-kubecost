@@ -32,7 +32,7 @@ on ephemeral generated keys.
 >
 > - `httpRoute.enabled: true` or `ingress.enabled: true`
 > - `service.type` is `NodePort` or `LoadBalancer`
-> - a shared key is set (`config.kubecostApiKey.value` or `config.kubecostApiKey.existingSecret`), unless `requireClientApiKey: true`, under which the shared key is never handed to a caller
+> - a shared key is set (`config.kubecostApiKey.value`, `config.kubecostApiKey.existingSecret` or a `KUBECOST_API_KEY` entry in `extraEnv`), unless `requireClientApiKey: true`, under which the shared key is never handed to a caller
 >
 > Set `authMode` to `"oidc"` to require a login, to `"api_key"` to make every caller send its own Kubecost key (only its presence is checked here; Kubecost decides whether it is valid), or to `"open"` to accept the exposure knowingly.
 > Helm will fail pre-install/pre-upgrade if this constraint is violated.

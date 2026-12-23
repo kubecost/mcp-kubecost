@@ -47,7 +47,7 @@ Set `persistence.storageClass`, `persistence.accessModes`, `persistence.size`, o
 
 ## Shared API key and unauthenticated access
 
-A shared Kubecost key (`config.kubecostApiKey.value` or `config.kubecostApiKey.existingSecret`) is used for every caller who sends no `X-API-KEY` header. Unless callers have to log in or send their own key, anyone who can reach the MCP endpoint can query Kubecost with that key.
+A shared Kubecost key (`config.kubecostApiKey.value`, `config.kubecostApiKey.existingSecret`, or a `KUBECOST_API_KEY` entry in `extraEnv`) is used for every caller who sends no `X-API-KEY` header. Unless callers have to log in or send their own key, anyone who can reach the MCP endpoint can query Kubecost with that key.
 
 The chart refuses to render `config.authMode: none`, its default, when any of these is true:
 
@@ -55,9 +55,9 @@ The chart refuses to render `config.authMode: none`, its default, when any of th
 | ----------------------------------------------------------------- | ----------------------------------------- |
 | `ingress.enabled` or `httpRoute.enabled`                          | never                                     |
 | `service.type` is `NodePort` or `LoadBalancer`                    | never                                     |
-| `config.kubecostApiKey.value` or `.existingSecret` is set         | `config.requireClientApiKey` is `true`    |
+| a shared key is set, by any of the three ways above               | `config.requireClientApiKey` is `true`    |
 
-`global.platforms.cicd.skipSanityChecks` does not turn these checks off.
+`global.platforms.cicd.skipSanityChecks` does not turn these checks off. The chart also refuses `AUTH_MODE` and `REQUIRE_CLIENT_API_KEY` in `extraEnv` (see [Additional environment variables](#additional-environment-variables)).
 
 `config.authMode: oidc` requires a login. `api_key` makes every caller send its own Kubecost key; with it, or with `config.requireClientApiKey: true`, the shared key is never handed to a caller. `api_key` only checks that a key was sent; Kubecost decides whether it is valid, so use `oidc` if Kubecost does not enforce keys.
 
@@ -88,6 +88,10 @@ It is the escape hatch for settings that have no dedicated value. Kubernetes giv
 precedence over `envFrom`, so an entry here also overrides the same variable from the ConfigMap.
 Do not repeat a name the chart already sets in `env` (`KUBECOST_API_KEY` and the `OIDC_*`
 secrets): duplicate `env` names are rejected by server-side apply.
+
+The chart refuses `AUTH_MODE` and `REQUIRE_CLIENT_API_KEY` in `extraEnv`, whatever the value: set
+`config.authMode` and `config.requireClientApiKey` instead. A `KUBECOST_API_KEY` entry counts as a
+[shared key](#shared-api-key-and-unauthenticated-access).
 
 ```yaml
 extraEnv:

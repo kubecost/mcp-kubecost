@@ -192,13 +192,19 @@ _SHARED_KEYS = [{"value": "test-key"}, {"existingSecret": "kubecost-api-key"}]
 _SKIP_SANITY = {"platforms": {"cicd": {"enabled": True, "skipSanityChecks": True}}}
 
 
-def _assert_refused(tmp_path, values, *expected, chart=_CHART):
-    """Assert that Helm refuses ``values``, gives each expected text and names the ways out."""
+def _refusal(tmp_path, values, chart=_CHART):
+    """Return the error of a render that Helm must refuse."""
     result = _helm_template(tmp_path, values, chart, check=False)
     assert result.returncode != 0, "expected helm template to refuse these values"
-    for text in (*expected, '"oidc"', '"api_key"', '"open"'):
-        assert text in result.stderr
     return result.stderr
+
+
+def _assert_refused(tmp_path, values, *expected, chart=_CHART):
+    """Assert that Helm refuses ``values``, gives each expected text and names the ways out."""
+    stderr = _refusal(tmp_path, values, chart)
+    for text in (*expected, '"oidc"', '"api_key"', '"open"'):
+        assert text in stderr
+    return stderr
 
 
 def test_default_values_render(tmp_path):
@@ -339,3 +345,88 @@ def test_shared_key_renders_when_the_mode_is_not_none(tmp_path, config):
 )
 def test_shared_key_refusal_is_reported_before_the_exposure(tmp_path, exposure):
     _assert_refused(tmp_path, {**exposure, "config": {"kubecostApiKey": {"value": "test-key"}}}, _KEY_REFUSAL)
+
+
+_EXTRA_ENV_SOURCES: list[dict[str, Any]] = [
+    {"value": "none"},
+    {"valueFrom": {"secretKeyRef": {"name": "other", "key": "value"}}},
+]
+_EXTRA_ENV_IDS = ["value", "valueFrom"]
+_EXTRA_KEY_REFUSAL = 'config.authMode "none" with a shared extraEnv KUBECOST_API_KEY is not permitted'
+# The variable, its dedicated value, and values under which the chart's other checks pass.
+_RESERVED = [
+    ("AUTH_MODE", "config.authMode", {"config": {"authMode": "api_key"}, "service": {"type": "NodePort"}}),
+    (
+        "REQUIRE_CLIENT_API_KEY",
+        "config.requireClientApiKey",
+        {"config": {"requireClientApiKey": True, "kubecostApiKey": {"value": "test-key"}}},
+    ),
+]
+_RESERVED_IDS = ["AUTH_MODE", "REQUIRE_CLIENT_API_KEY"]
+
+
+def _among_others(entry):
+    """``entry`` between two harmless ones, so its position cannot decide the outcome."""
+    return [{"name": "FIRST", "value": "1"}, entry, {"name": "LAST", "value": "1"}]
+
+
+@pytest.mark.parametrize("source", _EXTRA_ENV_SOURCES, ids=_EXTRA_ENV_IDS)
+def test_none_with_shared_key_in_extra_env_is_refused(tmp_path, source):
+    extra_env = _among_others({"name": "KUBECOST_API_KEY", **source})
+    _assert_refused(tmp_path, {"extraEnv": extra_env}, _EXTRA_KEY_REFUSAL)
+
+
+@pytest.mark.parametrize("source", _EXTRA_ENV_SOURCES, ids=_EXTRA_ENV_IDS)
+@pytest.mark.parametrize(("name", "target", "values"), _RESERVED, ids=_RESERVED_IDS)
+def test_login_settings_in_extra_env_are_refused(tmp_path, name, target, values, source):
+    stderr = _refusal(tmp_path, {**values, "extraEnv": _among_others({"name": name, **source})})
+    assert f"extraEnv must not set {name}." in stderr
+    assert f"set {target} instead" in stderr
+
+
+@pytest.mark.parametrize(("name", "values"), [(name, values) for name, _, values in _RESERVED], ids=_RESERVED_IDS)
+def test_login_settings_in_extra_env_are_refused_despite_skip_sanity_checks(tmp_path, name, values):
+    stderr = _refusal(tmp_path, {**values, "global": _SKIP_SANITY, "extraEnv": [{"name": name, "value": "x"}]})
+    assert f"extraEnv must not set {name}." in stderr
+
+
+def test_shared_key_in_extra_env_is_refused_despite_skip_sanity_checks(tmp_path):
+    values = {"global": _SKIP_SANITY, "extraEnv": [{"name": "KUBECOST_API_KEY", "value": "test-key"}]}
+    _assert_refused(tmp_path, values, _EXTRA_KEY_REFUSAL)
+
+
+@pytest.mark.parametrize(("name", "target", "values"), _RESERVED, ids=_RESERVED_IDS)
+def test_subchart_extra_env_refusal_names_the_aliased_values(tmp_path, name, target, values):
+    aliased = {"mcp": {**values, "extraEnv": [{"name": name, "value": "x"}]}}
+    stderr = _refusal(tmp_path, aliased, chart=_parent_chart(tmp_path))
+    assert f"mcp.extraEnv must not set {name}." in stderr
+    assert f"set mcp.{target} instead" in stderr
+    assert re.findall(r"(?<!mcp\.)\b(?:config\.\w+|extraEnv must)", stderr) == []
+
+
+def test_subchart_shared_key_in_extra_env_names_the_aliased_values(tmp_path):
+    values = {"mcp": {"extraEnv": [{"name": "KUBECOST_API_KEY", "value": "test-key"}]}}
+    expected = 'mcp.config.authMode "none" with a shared mcp.extraEnv KUBECOST_API_KEY is not permitted'
+    _assert_refused(tmp_path, values, expected, chart=_parent_chart(tmp_path))
+
+
+def test_reserved_extra_env_name_is_reported_first(tmp_path):
+    values = {"config": {"kubecostApiKey": {"value": "test-key"}}, "extraEnv": [{"name": "AUTH_MODE", "value": "open"}]}
+    assert "extraEnv must not set AUTH_MODE." in _refusal(tmp_path, values)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{"authMode": "open"}, {"authMode": "api_key"}, {"authMode": "none", "requireClientApiKey": True}],
+    ids=["open", "api_key", "none-client-key-required"],
+)
+def test_shared_key_in_extra_env_renders_when_allowed(tmp_path, config):
+    entry = {"name": "KUBECOST_API_KEY", "value": "test-key"}
+    docs = _render(tmp_path, {"config": config, "extraEnv": [entry]})
+    assert entry in docs["Deployment"]["spec"]["template"]["spec"]["containers"][0]["env"]
+
+
+def test_unrelated_extra_env_renders(tmp_path):
+    entry = {"name": "ENABLE_VIEW_ID_SUPPORT", "value": "true"}
+    docs = _render(tmp_path, {"extraEnv": [entry]})
+    assert entry in docs["Deployment"]["spec"]["template"]["spec"]["containers"][0]["env"]

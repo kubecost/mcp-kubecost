@@ -302,7 +302,7 @@
     },
     "extraEnv": {
       "type": "array",
-      "description": "Additional container environment variables as Kubernetes EnvVar entries. env takes precedence over envFrom, so an entry overrides the same ConfigMap variable. Do not repeat a name the chart already sets in env.",
+      "description": "Additional container environment variables as Kubernetes EnvVar entries. env takes precedence over envFrom, so an entry overrides the same ConfigMap variable. Do not repeat a name the chart already sets in env. AUTH_MODE and REQUIRE_CLIENT_API_KEY are refused, and KUBECOST_API_KEY counts as a shared key.",
       "items": {"type": "object", "additionalProperties": true, "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}, "value": {"type": "string"}, "valueFrom": {"type": "object"}}}
     },
     "nodeSelector": { "type": "object" },
