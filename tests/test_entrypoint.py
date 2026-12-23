@@ -30,6 +30,11 @@ class TestFastmcpArgs:
         args = _fastmcp_args()
         assert args[args.index("--host") + 1] == "0.0.0.0"
 
+    def test_docker_recipe_stays_on_loopback_with_the_strict_guard(self):
+        recipe = Path("justfile").read_text().split("\ndocker-build-run:", 1)[1].split("\n\n# ", 1)[0]
+        assert "-p 127.0.0.1:3030:3030 " in recipe
+        assert "-e FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true " in recipe
+
     def test_mcp_path_is_pinned(self):
         assert _fastmcp_args() == _FASTMCP_ARGS
         assert _FASTMCP_ARGS[-2:] == ("--path", "/mcp")

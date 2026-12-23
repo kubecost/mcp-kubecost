@@ -13,6 +13,7 @@ import pytest
 from fastmcp import FastMCP
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from fastmcp.server.middleware.rate_limiting import RateLimitingMiddleware
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
@@ -302,6 +303,18 @@ class TestBrowserCorsWithoutLogin:
         assert await _allowed_origins(app, _FOREIGN_ORIGIN) == (None, None)
         assert await _allowed_origins(app, _LOOPBACK_ORIGIN) == (_LOOPBACK_ORIGIN, _LOOPBACK_ORIGIN)
 
+    async def test_caller_middleware_is_kept(self):
+        class Teapot:
+            def __init__(self, app):
+                pass
+
+            async def __call__(self, scope, receive, send):
+                await Response(status_code=418)(scope, receive, send)
+
+        app = _open_server().http_app(middleware=[Middleware(Teapot)])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/version")).status_code == 418
+
     async def test_explicit_argument_beats_the_setting(self, monkeypatch):
         monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", True)
         app = _open_server().http_app(host_origin_protection=False)
@@ -349,6 +362,12 @@ class TestExposureWarning:
         monkeypatch.setattr(fastmcp.settings, "host", "0.0.0.0")
 
         assert len(await self._warnings(monkeypatch, caplog)) == 1
+
+    async def test_strict_guard_does_not_silence_the_warning(self, monkeypatch, caplog, recorded):
+        """The guard stops web pages, not a direct caller that sends an allowed Host."""
+        monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", True)
+
+        assert len(await self._warnings(monkeypatch, caplog, host="0.0.0.0")) == 1
 
     @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "LOCALHOST", "::1"])
     async def test_silent_on_loopback(self, monkeypatch, caplog, recorded, host):
