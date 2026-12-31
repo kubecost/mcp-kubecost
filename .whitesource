@@ -16,9 +16,10 @@
       "abandonments:recommended",
       "security:minimumReleaseAgeNpm"
     ],
-    "dependencyDashboardApproval": true,
     "packageRules": [
-      { "matchUpdateTypes": ["major", "minor", "patch"], "minimumReleaseAge": "7 days" }
+      { "matchUpdateTypes": ["major", "minor", "patch"], "minimumReleaseAge": "7 days" },
+      { "matchUpdateTypes": ["major"], "dependencyDashboardApproval": true }
     ]
   }
 }
+
